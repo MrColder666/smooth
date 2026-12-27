@@ -1,6 +1,6 @@
 //! Everything the interface can show, and everything it can ask for.
 use smooth_compose::Bitmap;
-use smooth_core::agents::{Agent, Phase};
+use smooth_core::agents::{Agent, Phase, Source};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::{minutes, Date};
@@ -26,6 +26,10 @@ pub enum What {
     Island(Island),
     Home,
     Start,
+    /// Win+R: type a program, path or address to run.
+    Run,
+    /// The AI bar: what the Harness and MiniMax Code are doing, and what they ask.
+    Agents,
     Code,
     /// What was copied, to choose from.
     Clips,
@@ -68,6 +72,8 @@ pub enum Menu {
     Power,
     /// The languages to choose from.
     Language,
+    /// Win+X: system shortcuts in Smooth's own menu.
+    WinX,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
     Tray(Option<u32>, String),
@@ -102,6 +108,10 @@ pub enum Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
     Search,
+    /// The command in the Run panel.
+    Run,
+    /// A free-text answer to the question the AI bar is showing.
+    Answer,
     Todo,
     Agenda,
     Timer,
@@ -146,6 +156,17 @@ pub enum Claude {
     Off,
     App,
     Code,
+}
+
+/// One answer to submit to an agent's own local API.
+#[derive(Clone, Debug)]
+pub struct AnswerAct {
+    /// The session id the agent app knows, without Smooth's `dsh:` prefix.
+    pub agent: String,
+    pub call: String,
+    pub question: String,
+    pub selected: Vec<String>,
+    pub custom: String,
 }
 
 /// What happens when something is clicked.
@@ -193,6 +214,8 @@ pub enum Act {
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
+    /// Send a question answer through the app's local API.
+    Answer(AnswerAct),
     NoteDismiss(u32),
     NotesClear,
     CopyCode,
@@ -220,6 +243,8 @@ pub enum Act {
     Wallpaper(String),
     ScreenDay(i64),
     Url(String),
+    /// Run a program with arguments, optionally elevated: the system shortcuts of Win+X.
+    Exec(String, String, bool),
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -393,6 +418,10 @@ pub struct State {
     pub toast: Option<Toast>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
+    /// Which question the free-text field answers: agent, call, question.
+    pub answer_target: Option<(String, String, String)>,
+    /// The call whose answer is being sent right now.
+    pub answer_busy: Option<String>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
     pub volume_until: Option<Instant>,
@@ -454,6 +483,8 @@ impl State {
             active: 0,
             attention: Default::default(),
             agents: None,
+            answer_target: None,
+            answer_busy: None,
             tasks: vec![],
             order: vec![],
             taskbar_pins: vec![],
@@ -622,6 +653,14 @@ impl State {
     pub fn t3(&self) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.name.starts_with("T3 Code"))
     }
+    /// The program that owns the agents of one source, if Windows lists it.
+    pub fn agent_app(&self, source: Source) -> Option<&os::apps::App> {
+        self.apps.iter().find(|a| match source {
+            Source::T3 => a.name.starts_with("T3 Code"),
+            Source::Dsh => a.name.contains("DeepSeek Harness"),
+            Source::Minimax => a.name.starts_with("MiniMax"),
+        })
+    }
     /// The agents that wait for the user, or else those at work, if that is of interest.
     pub fn busy_agents(&self) -> Vec<&Agent> {
         let all = || self.agents.iter().flatten();
@@ -631,6 +670,12 @@ impl State {
         } else {
             waiting
         }
+    }
+    /// Every agent waiting or working, waiters first. What the AI bar shows.
+    pub fn active_agents(&self) -> Vec<&Agent> {
+        let mut list: Vec<_> = self.agents.iter().flatten().filter(|a| a.phase.waits() || a.phase == Phase::Working).collect();
+        list.sort_by_key(|a| !a.phase.waits());
+        list
     }
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {

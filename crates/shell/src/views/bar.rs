@@ -123,8 +123,20 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 )
             }
             Pill::Agents => match st.busy_agents()[..] {
-                [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
-                _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
+                [a] => {
+                    let mut label = format!("{}: {}", a.title, super::agents::short(a));
+                    if let Some(t) = &a.timeline {
+                        label += ", ";
+                        label += &super::agents::timeline_label(t);
+                    }
+                    (label, Act::Toggle(What::Agents))
+                }
+                _ => {
+                    let list = st.busy_agents();
+                    let waits = list.iter().any(|a| a.phase.waits());
+                    let title = plural(list.len() as u64, "agent at work", "agents at work");
+                    (format!("{}: {}", tr("AI overview"), if waits { tr("Waiting for your answer") } else { title.as_str() }), Act::Toggle(What::Agents))
+                }
             },
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
@@ -567,7 +579,7 @@ fn pill(f: &mut Flow, st: &State) {
             let Some(a) = list.first() else { return };
             let waits = a.phase.waits();
             f.gap(11.0);
-            f.add(26.0, |ui, r| match st.t3() {
+            f.add(26.0, |ui, r| match st.agent_app(a.source) {
                 Some(a) => ui.picture(&IconRef::App(a.id.clone()), r.center(26.0, 26.0)),
                 None => ui.p.icon(g::CODE, r, 16.0, c.dim),
             });
@@ -579,12 +591,27 @@ fn pill(f: &mut Flow, st: &State) {
                 _ => plural(n, "agent at work", "agents at work"),
             };
             let w = f.sh.measure(&title, 13.0, 600, None).0.ceil() + 2.0;
-            f.add(w.clamp(60.0, 230.0), |ui, r| {
+            let cell = if n == 1 && a.timeline.is_some() { w.clamp(170.0, 230.0) } else { w.clamp(60.0, 230.0) };
+            f.add(cell, |ui, r| {
                 if n > 1 {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
                 }
-                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                match &a.timeline {
+                    Some(t) => {
+                        ui.text(&title, rect(r.x, 4.0, r.w, 18.0), 13.0, 600, c.text);
+                        let pct = super::agents::timeline_percent(t);
+                        let pw = ui.p.shared().measure(&pct, 11.5, 600, None).0.ceil() + 2.0;
+                        ui.right(&pct, rect(r.x + r.w - pw, 20.5, pw, 15.0), 11.5, 600, c.dim);
+                        let room = (r.w - pw - 8.0).max(24.0);
+                        let line = super::agents::clip(ui.p.shared(), &super::agents::short(a), 11.5, 400, room);
+                        ui.text(&line, rect(r.x, 20.5, room, 15.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                        super::agents::timeline_bar(ui, rect(r.x, 37.0, r.w, 3.0), t);
+                    }
+                    None => {
+                        ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
+                        ui.text(&super::agents::short(a), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                    }
+                }
             });
             f.gap(18.0);
         }

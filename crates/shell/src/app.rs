@@ -9,7 +9,7 @@ use crate::update::Answer;
 use crate::views::topic;
 use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
-use smooth_core::agents::{Agent, Phase};
+use smooth_core::agents::{Agent, Phase, Source};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
@@ -170,7 +170,7 @@ pub struct App {
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
-    agents_at: Option<(u64, std::time::SystemTime)>,
+    agents_at: Option<u64>,
     // The pointer and the keyboard.
     pub hover: Option<(isize, Slot, Option<Place>)>,
     /// Where it is, on which input window.
@@ -677,7 +677,7 @@ impl App {
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
-                let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
+            let now = smooth_platform::agents::all_stamp();
                 if now != self.agents_at {
                     self.agents_at = now;
                     jobs::agents(&self.link);
@@ -1147,6 +1147,23 @@ impl App {
                     self.agents(now);
                 }
             }
+            Msg::Answered(result) => {
+                self.st.answer_busy = None;
+                match result {
+                    Ok(true) => {
+                        self.say(tr("Answer sent"), "");
+                        self.agents_at = None;
+                        crate::jobs::agents(&self.link);
+                    }
+                    Ok(false) => {
+                        self.say(tr("The question is no longer waiting"), "");
+                        self.agents_at = None;
+                        crate::jobs::agents(&self.link);
+                    }
+                    Err(e) => self.say(tr("That did not work"), &e),
+                }
+                self.dirty |= topic::VIEW | topic::PILL;
+            }
             Msg::Wallpaper(small, accent, blurred) => {
                 st.wallpaper = Some(Bitmap::new(small.w, small.h, small.bgra));
                 self.walls = blurred.into_iter().map(|(id, p)| (id, Bitmap::new(p.w, p.h, p.bgra))).collect();
@@ -1289,6 +1306,7 @@ impl App {
             self.failed += 1;
             if self.failed == GIVE_BACK && !self.run.trial {
                 // Nothing to show, so nobody should have to do without the real one.
+                keys::WINX_READY.store(false, Relaxed);
                 keys::stop();
                 tray::stop();
                 taskbar::give_back(Duration::ZERO);
@@ -1319,9 +1337,14 @@ impl App {
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
         keys::NOTES.store(on && self.st.cfg.home.notifications, Relaxed);
-        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) {
+        // The tray host takes the Shell_TrayWnd class name, so Explorer's virtual desktop
+        // hotkeys need Smooth to handle them while the taskbar is replaced.
+        keys::DESKTOP.store(!self.run.trial && g.replace_taskbar, Relaxed);
+        keys::WINX_READY.store(on && g.win_key && !self.game, Relaxed);
+        if win_only || alt_tab || on && (g.win_key || g.media_keys || clips) || (!self.run.trial && g.replace_taskbar) {
             keys::start(self.link.post(Msg::Key));
         } else {
+            keys::WINX_READY.store(false, Relaxed);
             keys::stop();
         }
     }
@@ -1704,6 +1727,15 @@ impl App {
                     jobs::recent(&self.link);
                 }
             }
+            What::Run => {
+                self.st.drafts.insert(Field::Run, TextBox::default());
+                self.set_field(Some(Field::Run));
+            }
+            What::Agents => {
+                self.refresh_answer_target();
+                self.agents_at = None;
+                crate::jobs::agents(&self.link);
+            }
             What::Clips => self.open_clips(),
             What::Home => {
                 self.st.day = self.st.today();
@@ -1848,8 +1880,9 @@ impl App {
         if again || self.told_by_shot(&n.aumid) {
             return;
         }
-        // The agents of T3 Code are told about by `agents`, which knows the thread.
-        if self.st.cfg.alerts.agents != Agents::Off && self.st.t3().is_some_and(|a| a.id == self.st.sender(&n)) {
+        // The agents of a coding program are told about by `agents`, which knows the thread.
+        let agent_app = [Source::T3, Source::Dsh, Source::Minimax].iter().any(|s| self.st.agent_app(*s).is_some_and(|a| a.id == self.st.sender(&n)));
+        if self.st.cfg.alerts.agents != Agents::Off && agent_app {
             return;
         }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
@@ -1989,15 +2022,16 @@ impl App {
             }
         }
     }
-    /// Agents have moved on. What matters most is told, unless the user is looking at T3 Code anyway.
+    /// Agents have moved on. What matters most is told, unless the user is looking at that program anyway.
     fn agents(&mut self, now: Option<Vec<Agent>>) {
         let was = std::mem::replace(&mut self.st.agents, now);
+        self.refresh_answer_target();
         self.dirty |= topic::APPS | topic::PILL;
         let (Some(was), Some(now)) = (was, &self.st.agents) else { return };
         let mut news = smooth_core::agents::news(&was, now);
         news.retain(|a| a.phase.wanted(self.st.cfg.alerts.agents));
         let Some(a) = news.into_iter().max_by_key(|a| (a.phase.waits(), a.phase == Phase::Failed)).cloned() else { return };
-        let app = self.st.t3().map_or(String::new(), |a| a.id.clone());
+        let app = self.st.agent_app(a.source).map_or(String::new(), |a| a.id.clone());
         let looking = !app.is_empty() && self.st.owner.get(&self.st.active) == Some(&app);
         if looking || self.quiet() {
             return;
@@ -2005,7 +2039,35 @@ impl App {
         let body = [crate::views::bar::doing(a.phase), a.project.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         self.say(&a.title, &body);
         if let Some(t) = &mut self.st.toast {
-            (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
+            (t.note.app, t.note.aumid, t.to) = (a.source.app().into(), app, To::Thread(a.id));
+        }
+    }
+    /// Keep the free-text answer aimed at the first Harness question Smooth can submit.
+    fn refresh_answer_target(&mut self) {
+        let mut next = None;
+        'look: for a in self.st.active_agents() {
+            if a.source != Source::Dsh {
+                continue;
+            }
+            let agent = a.id.strip_prefix(Source::Dsh.prefix()).unwrap_or(&a.id).to_string();
+            for ask in &a.asks {
+                for q in &ask.questions {
+                    if q.answerable {
+                        next = Some((agent.clone(), ask.call.clone(), q.id.clone()));
+                        break 'look;
+                    }
+                }
+            }
+        }
+        if self.st.answer_target != next {
+            self.st.answer_target = next;
+            if self.st.answer_target.is_none() {
+                self.st.drafts.insert(Field::Answer, TextBox::default());
+                if self.st.field == Some(Field::Answer) {
+                    self.st.field = None;
+                }
+            }
+            self.dirty |= topic::EDIT;
         }
     }
     // New versions.
@@ -2218,6 +2280,7 @@ impl App {
         self.screen_time();
         self.save();
         audio::stop_listening();
+        keys::WINX_READY.store(false, Relaxed);
         keys::stop();
         tray::stop();
         self.screens.clear();

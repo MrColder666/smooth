@@ -207,10 +207,11 @@ impl App {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                if let Some(link) = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::link(&r, &id)) {
+                if let Some(link) = smooth_platform::agents::open_link(&id) {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::Answer(a) => self.send_answer(a),
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
                 self.dismiss(id);
@@ -358,6 +359,13 @@ impl App {
                         std::thread::sleep(Duration::from_millis(350));
                     }
                     util::open(&u);
+                });
+            }
+            Act::Exec(target, args, admin) => {
+                self.expect();
+                self.close(false);
+                util::thread("open", move || {
+                    util::run(&target, &args, admin);
                 });
             }
             Act::Reveal(p) => {
@@ -524,6 +532,23 @@ impl App {
         self.dirty |= topic::AGENDA;
     }
 
+    fn send_answer(&mut self, a: AnswerAct) {
+        if self.st.answer_busy.as_deref() == Some(a.call.as_str()) {
+            return;
+        }
+        let mut item = serde_json::Map::new();
+        item.insert("id".into(), serde_json::Value::String(a.question.clone()));
+        item.insert("selected".into(), serde_json::Value::Array(a.selected.iter().cloned().map(serde_json::Value::String).collect()));
+        let custom = a.custom.trim();
+        if !custom.is_empty() {
+            item.insert("custom".into(), serde_json::Value::String(custom.into()));
+        }
+        let answer = serde_json::json!({ "answers": [serde_json::Value::Object(item)] });
+        self.st.answer_busy = Some(a.call.clone());
+        self.dirty |= topic::VIEW | topic::NOTES;
+        crate::jobs::answer_dsh(&self.link, a.agent, a.call, answer);
+    }
+
     /// Enter in a field, or the button next to it.
     pub fn submit(&mut self, f: Field) {
         let text = self.st.draft(f).trim().to_string();
@@ -533,6 +558,26 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::Run => {
+                if text.is_empty() {
+                    return;
+                }
+                self.close(false);
+                self.st.drafts.insert(Field::Run, TextBox::default());
+                self.dirty |= topic::EDIT;
+                if !util::run_line(&text) {
+                    self.say(tr("That did not work"), "");
+                }
+            }
+            Field::Answer => {
+                let Some((agent, call, question)) = self.st.answer_target.clone() else { return };
+                if text.is_empty() {
+                    return;
+                }
+                self.st.drafts.insert(Field::Answer, TextBox::default());
+                self.dirty |= topic::EDIT;
+                self.send_answer(AnswerAct { agent, call, question, selected: vec![], custom: text });
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.

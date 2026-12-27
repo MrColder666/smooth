@@ -1,0 +1,33 @@
+//! Reads the real files of this PC to check the three agent sources can be parsed.
+//! Not a unit test of the format: it exists to see live data while developing.
+#[test]
+fn live_readers() {
+    let dsh = smooth_platform::agents::dsh_agents();
+    println!("DSH: {} agents", dsh.len());
+    for a in dsh.iter().take(8) {
+        println!(
+            "  {:?} {} | {} | {} | run={} | turn {}/{} step {}/{} | {} asks",
+            a.phase, a.source.app(), a.title, a.project, a.run, a.progress.turn, a.progress.turns, a.progress.step, a.progress.steps, a.asks.len()
+        );
+        for ask in &a.asks {
+            println!("    ask {} ({} questions): {}", ask.call, ask.questions.len(), ask.title);
+            for q in &ask.questions {
+                println!("      q {} answerable={} options={}: {}", q.id, q.answerable, q.options.len(), q.text.chars().take(90).collect::<String>());
+            }
+        }
+    }
+    let mm = smooth_platform::agents::minimax_agents();
+    println!("MiniMax: {} agents", mm.len());
+    for a in mm.iter().take(12) {
+        println!("  {:?} {} | {} | {} | run={} | turn {} | {} asks", a.phase, a.source.app(), a.title, a.project, a.run, a.progress.turn, a.asks.len());
+        for ask in &a.asks {
+            println!("    ask {} ({} questions): {}", ask.call, ask.questions.len(), ask.title);
+            for q in &ask.questions {
+                println!("      q {} options={}: {}", q.id, q.options.len(), q.text.chars().take(90).collect::<String>());
+            }
+        }
+    }
+    println!("stamp: {:?}", smooth_platform::agents::all_stamp());
+    println!("open dsh: {:?}", smooth_platform::agents::open_link("dsh:test"));
+    println!("open minimax: {:?}", smooth_platform::agents::open_link("minimax:test"));
+}

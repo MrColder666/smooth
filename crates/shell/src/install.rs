@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use windows::core::{w, Error, HSTRING};
-use windows::Win32::Foundation::E_FAIL;
+use windows::Win32::Foundation::{CloseHandle, E_FAIL};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Diagnostics::ToolHelp::*;
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -31,18 +33,252 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
+fn schtasks(args: &[&str]) -> bool {
+    Command::new("schtasks.exe")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// The interactive task that runs Smooth at the same integrity as the apps it covers.
+/// A low-level keyboard hook from a medium-integrity process does not see keys while an
+/// elevated window is in front (UIPI).
+const ELEVATED: &str = "Smooth Elevated";
+/// The v0.5.6 at-logon task, kept only as a fallback and migrated away by install.
+const LEGACY: &str = APP;
+/// The SYSTEM waiter started at boot. It also carries a logon trigger because Windows
+/// Fast Startup (the default here) skips boot triggers on Shut down -> power on.
+const BOOT: &str = "Smooth Boot";
+/// Pane's interactive task, launched by the same waiter.
+const PANE: &str = "Pane";
+
+fn task_exists_at(name: &str) -> bool {
+    schtasks(&["/Query", "/TN", name])
+}
+fn delete_task_at(name: &str) {
+    let _ = schtasks(&["/Delete", "/TN", name, "/F"]);
+}
+fn end_task_at(name: &str) {
+    let _ = schtasks(&["/End", "/TN", name]);
+}
+fn start_named_task(name: &str) -> bool {
+    schtasks(&["/Run", "/TN", name])
+}
+/// A fallback for machines where the boot waiter cannot be registered: start at logon
+/// with the highest privileges.
+fn create_logon_task(exe: &Path) -> bool {
+    let target = format!("\"{}\"", exe.display());
+    schtasks(&["/Create", "/TN", LEGACY, "/TR", &target, "/SC", "ONLOGON", "/RL", "HIGHEST", "/F"])
+}
+pub fn start_task() -> bool {
+    start_named_task(ELEVATED)
+}
+/// A manual launch from Explorer is not elevated. When the elevated task exists,
+/// hand the start to it so this Medium copy ends and the High copy takes over.
+pub fn elevated_from_task() -> bool {
+    !smooth_platform::wins::elevated(std::process::id()) && task_exists_at(ELEVATED) && start_task()
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+fn user_of() -> String {
+    match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) {
+        (Ok(d), Ok(u)) if !d.is_empty() && !u.is_empty() => format!("{d}\\{u}"),
+        (_, Ok(u)) => u,
+        _ => String::new(),
+    }
+}
+/// Task Scheduler is happiest with the UTF-16 XML it exports itself.
+fn write_task_xml(name: &str, xml: &str) -> bool {
+    let file = std::env::temp_dir().join(format!("smooth-task-{}-{}.xml", std::process::id(), name.replace(' ', "_")));
+    let mut bytes = vec![0xFF, 0xFE];
+    for u in xml.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    if std::fs::write(&file, bytes).is_err() {
+        return false;
+    }
+    let text = file.to_string_lossy().to_string();
+    let ok = schtasks(&["/Create", "/TN", name, "/XML", &text, "/F"]);
+    let _ = std::fs::remove_file(&file);
+    ok
+}
+/// An interactive, highest-privilege task for the current user, with no trigger unless
+/// one is passed. Its start is controlled by the waiter (or by the user).
+fn interactive_task_xml(user: &str, exe: &Path, triggers: &str, args: &str) -> String {
+    let args = if args.is_empty() { String::new() } else { format!("<Arguments>{}</Arguments>", xml_escape(args)) };
+    let user = xml_escape(user);
+    let exe = xml_escape(&exe.to_string_lossy());
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+<Triggers>{triggers}</Triggers>\r\n\
+<Principals><Principal id=\"Author\"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n\
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><AllowHardTerminate>true</AllowHardTerminate><StartWhenAvailable>false</StartWhenAvailable><RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><Hidden>false</Hidden><RunOnlyIfIdle>false</RunOnlyIfIdle><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>7</Priority></Settings>\r\n\
+<Actions Context=\"Author\"><Exec><Command>{exe}</Command>{args}</Exec></Actions>\r\n\
+</Task>\r\n"
+    )
+}
+/// SYSTEM waits for the interactive desktop, then starts the per-user tasks. Boot starts
+/// it before anyone logs on; the logon trigger covers Fast Startup, which skips BootTrigger.
+fn boot_task_xml(user: &str, exe: &Path) -> String {
+    let triggers = format!(
+        "<BootTrigger><Enabled>true</Enabled></BootTrigger><LogonTrigger><Enabled>true</Enabled><UserId>{}</UserId></LogonTrigger>",
+        xml_escape(user)
+    );
+    interactive_task_xml("S-1-5-18", exe, &triggers, "--boot-waiter")
+        .replace(
+            "<UserId>S-1-5-18</UserId><LogonType>InteractiveToken</LogonType>",
+            "<UserId>S-1-5-18</UserId>",
+        )
+        .replace("<StartWhenAvailable>false</StartWhenAvailable>", "<StartWhenAvailable>true</StartWhenAvailable>")
+}
+fn create_user_task(name: &str, exe: &Path) -> bool {
+    write_task_xml(name, &interactive_task_xml(&user_of(), exe, "", ""))
+}
+fn create_boot_task(exe: &Path) -> bool {
+    write_task_xml(BOOT, &boot_task_xml(&user_of(), exe))
+}
+fn pane_exe() -> PathBuf {
+    folder("LOCALAPPDATA", r"Programs\Pane\app\Pane.App.exe")
+}
+/// Smooth is being removed but Pane is not: keep Pane self-starting by giving its task
+/// a logon trigger, since the waiter lives in Smooth.
+fn pane_logon_fallback() {
+    if !task_exists_at(PANE) {
+        return;
+    }
+    let user = user_of();
+    let triggers = format!("<LogonTrigger><Enabled>true</Enabled><UserId>{}</UserId></LogonTrigger>", xml_escape(&user));
+    let _ = write_task_xml(PANE, &interactive_task_xml(&user, &pane_exe(), &triggers, ""));
+}
+
+/// Processes as (pid, session, image name), visible to the SYSTEM waiter.
+fn session_processes() -> Vec<(u32, u32, String)> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snap, &mut e).is_ok();
+        while more {
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            let name = String::from_utf16_lossy(&e.szExeFile[..len]);
+            let mut session = 0u32;
+            if ProcessIdToSessionId(e.th32ProcessID, &mut session).is_ok() {
+                out.push((e.th32ProcessID, session, name));
+            }
+            more = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+/// The waiter itself is `smooth.exe --boot-waiter`, so it must not count its own
+/// process as an already-running Smooth. Everything else with that image name is the
+/// GUI (or its `--watch` companion), which does mean Smooth is up.
+fn image_running(procs: &[(u32, u32, String)], image: &str) -> bool {
+    procs.iter().any(|(pid, _, name)| *pid != std::process::id() && name.eq_ignore_ascii_case(image))
+}
+
+/// Runs as SYSTEM from the "Smooth Boot" task. It stays for the whole boot: when a user
+/// signs in (and `explorer.exe` appears in an interactive session), it asks Task
+/// Scheduler to start the highest-privilege Smooth and Pane tasks in that user's desktop.
+/// It does nothing itself on the desktop, and restarts them on a later sign-in.
+pub fn boot_waiter() {
+    use std::collections::HashMap;
+    use std::time::Instant;
+
+    struct Launch {
+        task: &'static str,
+        image: &'static str,
+        tries: u32,
+        next: Instant,
+    }
+    let mut sessions: HashMap<u32, Vec<Launch>> = HashMap::new();
+    loop {
+        let now = Instant::now();
+        let procs = session_processes();
+        let mut interactive: Vec<u32> = Vec::new();
+        for (_, session, name) in &procs {
+            if *session > 0 && name.eq_ignore_ascii_case("explorer.exe") && !interactive.contains(session) {
+                interactive.push(*session);
+            }
+        }
+        // A session that disappears was signed out: look for it again next time.
+        sessions.retain(|session, _| interactive.contains(session));
+        for session in interactive {
+            let launches = sessions.entry(session).or_insert_with(|| {
+                let mut out = Vec::new();
+                for (task, image) in [(ELEVATED, "smooth.exe"), (PANE, "Pane.App.exe")] {
+                    if task_exists_at(task) && !image_running(&procs, image) {
+                        let _ = start_named_task(task);
+                        out.push(Launch { task, image, tries: 1, next: now + Duration::from_secs(5) });
+                    }
+                }
+                out
+            });
+            let mut done = Vec::new();
+            for (i, l) in launches.iter_mut().enumerate() {
+                if image_running(&procs, l.image) || l.tries >= 12 {
+                    done.push(i);
+                } else if now >= l.next {
+                    let _ = start_named_task(l.task);
+                    l.tries += 1;
+                    l.next = now + Duration::from_secs(5);
+                }
+            }
+            for i in done.into_iter().rev() {
+                launches.swap_remove(i);
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
 pub fn autostart() -> bool {
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    task_exists_at(ELEVATED) || task_exists_at(LEGACY) || !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
 }
-pub fn set_autostart(on: bool) -> Done {
+fn set_autostart_at(exe: &Path, on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        if create_user_task(ELEVATED, exe) {
+            if create_boot_task(exe) {
+                let _ = util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+                delete_task_at(LEGACY);
+                return Ok(());
+            }
+            // The boot waiter could not be registered: keep the old elevated logon
+            // task as a fallback so Smooth still starts, just at sign-in.
+            if create_logon_task(exe) {
+                let _ = util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+                return Ok(());
+            }
+        }
+        delete_task_at(ELEVATED);
+        delete_task_at(BOOT);
+        // Not elevated: the user can still turn autostart on; a later elevated
+        // install or settings change moves it to the tasks above.
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe.display()))
     } else {
+        delete_task_at(ELEVATED);
+        delete_task_at(LEGACY);
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        // The waiter is shared with Pane, so it stays while Pane still uses it.
+        if !task_exists_at(PANE) {
+            end_task_at(BOOT);
+            delete_task_at(BOOT);
+        }
         Ok(())
     }
+}
+pub fn set_autostart(on: bool) -> Done {
+    set_autostart_at(&exe(), on)
 }
 
 fn folder(var: &str, rest: &str) -> PathBuf {
@@ -72,6 +308,12 @@ pub fn install() -> Done {
     // Shortcuts are written by a COM object.
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
     let (from, to) = (exe(), home().join("smooth.exe"));
+    let was_starting = autostart();
+    if task_exists_at(BOOT) {
+        // The SYSTEM waiter runs from the file that is about to be replaced.
+        end_task_at(BOOT);
+        std::thread::sleep(Duration::from_millis(800));
+    }
     if from != to {
         stop(&to)?;
         std::fs::create_dir_all(home()).map_err(wrong)?;
@@ -93,12 +335,18 @@ pub fn install() -> Done {
     for (k, v) in [("EstimatedSize", size), ("NoModify", 1), ("NoRepair", 1)] {
         util::reg_set_u32(HKEY_CURRENT_USER, REMOVE, k, v)?;
     }
+    if was_starting {
+        // Keep the user's choice, but start the installed copy from the elevated
+        // logon task rather than a medium-integrity Run entry.
+        set_autostart_at(&to, true)?;
+    }
     if from != to {
-        // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
-        }
         Command::new(&to).spawn().map_err(wrong)?;
+    }
+    if was_starting {
+        // Bring the waiter back for the rest of this boot (normally it is started
+        // by its boot/logon trigger; ending it above stopped that instance).
+        let _ = start_named_task(BOOT);
     }
     Ok(())
 }
@@ -131,6 +379,11 @@ pub fn uninstall() -> Done {
         }
     }
     set_autostart(false)?;
+    // The boot waiter lives in this program: stop it before removing the file.
+    end_task_at(BOOT);
+    delete_task_at(BOOT);
+    // Pane shared the waiter; without Smooth it falls back to starting at sign-in.
+    pane_logon_fallback();
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
     util::reg_delete_tree(HKEY_CURRENT_USER, REMOVE);

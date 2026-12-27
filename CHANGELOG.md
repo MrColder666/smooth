@@ -3,6 +3,19 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.1 — 上游 0.6.0 合并版
+
+### New
+
+- 合并上游 v0.6.0：支持 16 种语言（英语、捷克语、德语、西班牙语、法语、意大利语、匈牙利语、波兰语、葡萄牙语、越南语、土耳其语、俄语、日语、韩语、简体中文、繁体中文），并同步上游新增的“显示桌面”按钮、游戏内 Win/Alt+Tab、Win+N、Ctrl+Win+V、Ctrl+Esc、Claude 应用额度来源、剪贴板清空与行操作、最小化窗口预览、下载校验等全部功能与修复。
+- 保留本地全部自定义：完整中文界面与本地新增文案翻译、AI 栏（T3 Code / DeepSeek Harness / MiniMax Code，含问题作答与 DSH 时间线分段进度条）、最安静电源模式、Win+X 玻璃系统菜单、Win+R 运行面板、Win+N/W/D/M 快捷键、开机等待器与高权限自启、管理员应用在前的输入修复、Win+Ctrl+←/→/D 虚拟桌面修复。
+- 本地新增文案已补进上游全部语言文件：简体中文、繁体中文和波兰语提供翻译，其余语言暂回退为英文；AI 栏的数量词也已补齐简中、繁中与波兰语。
+
+### Changed
+
+- 源码基线从 v0.5.0 更新到上游 v0.6.0；本地 v0.5.11 状态保存在 `local-v0.5.11` 分支快照中。
+- 上游把翻译文件重构为 `crates/core/src/lang/*.txt`；本地 `zh.txt` 的文案并入 `lang/zh-cn.txt` 与 `lang/zh-tw.txt`。
+
 ## 0.6.0
 
 ### New
@@ -70,6 +83,95 @@ More than fifty people made this version. For the languages, thank you @AlexBrin
 @GOLDSTEALTH, @Hasher95, @Incognito391, @Istiak-ahamed, @lemon079, @lunar-me, @mirpri, @MMETehrani, @Normolo, @p4c1f1cu5, @pyrosensei,
 @RevKM, @rudycelekli, @saltlake002, @ssh-gaurav, @uqruu8, @vijaydotin, @vladimirdeynichenko, @VoolFI71, @webtools-dotcom, @X1nDi, @Xiasts,
 @yrCodem, @yuvrajsarvaiya505-lgtm, @damian5602, @melkor2193 and @brnmadalena, and everyone who wrote down what went wrong!
+
+## 0.5.11
+
+### New
+
+- **DSH 时间线进度**：顶栏问候胶囊（“早上好，Charles”）在 DeepSeek Harness 工作时，除会话标题与当前步骤外，还显示 DSH 时间线插件当前活动任务树的**分段进度条和百分比**。进度按与 DSH Timeline 插件相同的任务权重与完成步数计算，分段区分已完成、进行中、待开始与已阻塞/暂停。
+- 点开胶囊后的 **AI 总览** 卡片中，每张 DSH 卡片增加时间线标题、百分比与分段进度条；未启用时间线插件或没有任务树时保持原样。
+
+### Fixed
+
+- **Ctrl+Windows+方向键 / Ctrl+Windows+D 失效**：Smooth 为接管托盘图标而注册了同名的 `Shell_TrayWnd` 托盘宿主，Explorer 处理虚拟桌面快捷键时会找到它而不是真正的任务栏，导致 `Win+Ctrl+←/→` 无法切换桌面、`Win+Ctrl+D` 无法新建桌面。现在 Smooth 接管任务栏时自己响应这两组快捷键，在独立的单线程 COM 工作线程中直接调用 Windows 11 的虚拟桌面 Shell 接口完成切换和新建，托盘图标功能不受影响。
+- Windows 键组合判断现在同时识别通用 Ctrl 键值与左右 Ctrl，避免在只报告泛型 Ctrl 时把 `Ctrl+Win+D` 误判为 `Win+D`。
+
+## 0.5.8
+
+### Fixed
+
+- **开机等待器漏启动 Smooth**：等待器自身也是 `smooth.exe`（`--boot-waiter`），原先的“是否已运行”判断把它自己当成 Smooth，导致只启动了 Pane。现在按 PID 排除等待器自身，剩余的 `smooth.exe` 才视为 Smooth 已在运行。
+
+## 0.5.7
+
+### New
+
+- **开机等待器**：新增 `Smooth Boot`（SYSTEM）任务，系统启动时运行 `smooth.exe --boot-waiter`。等待器在后台检测到用户登录桌面后，以最高权限启动 Smooth 与 Pane，并常驻处理之后的每次注销/重新登录；本机开启了快速启动（关机再开不触发启动任务），因此等待器同时带有登录触发器兜底。
+- Smooth 改由无触发器的 `Smooth Elevated` 任务以最高权限启动，旧的登录任务 `Smooth` 会被自动迁移；手动以普通权限启动时仍会转交最高权限实例。安装/更新时先停止占用程序的等待器，完成后再恢复。
+
+## 0.5.6
+
+### Fixed
+
+- **Win+D / Win+M / Win+Shift+M**：`Shell.Application` 的 `ToggleDesktop` / `MinimizeAll` 在 Windows 11 隐藏原生任务栏后会返回成功但实际不执行。现在直接回放带 Smooth 标记的原生快捷键，不再依赖这个不可靠的 COM 路径；标记会让 Smooth 的钩子忽略回放事件，避免循环。
+- **管理员应用在前台时 Win 键失效**：DeepSeek Harness 以管理员权限运行时，登录自启的普通权限 Smooth 收不到低级键盘钩子（UIPI 限制），导致 Win 键打开原生开始菜单、拖拽到高权限应用的截图等操作失效。开机自启改为“登录时以最高权限运行”的计划任务（无 UAC 弹窗）；手动以普通权限启动时也会通过该任务转交启动，任务创建失败才回退到原来的 Run 项。
+
+## 0.5.5
+
+### New
+
+- **AI 栏**：有 AI 正在工作时，中央问候胶囊显示它的状态；点击打开 **AI 总览**，集中显示 DeepSeek Harness 与 MiniMax Code 的任务、等待回答的问题、当前轮次/步数和累计步数。每张卡片都能直接打开对应 Agent。
+- DeepSeek Harness 的待答问题会显示题干、说明和选项。标记为 `continued` 的单个问题可在 Smooth 中直接点选项，或输入文字后发送；回答通过 Harness 自己的本地 API 提交。多问题、多选以及仍由 Harness 窗口持有的问题显示原因并一键打开原应用作答。
+- MiniMax Code 的待答问卷从本机数据库读取并显示题干与选项。MiniMax Code 目前没有可供外部程序调用的回答接口，因此它的问卷在 Smooth 中展示并跳转到应用内回答。
+- **电源模式 → 最安静**：启用 Windows 最佳能效，并将当前电源方案的处理器最大状态压到 35%、最小状态设为 5%；切换离开或切换方案时恢复原来的处理器设置。风扇转速由联想固件控制，Smooth 不直接写风扇。
+
+## 0.5.4
+
+### New
+
+- Win+R：打开 Smooth 的“运行”面板，可输入程序名、路径、文件夹、URL 或带参数的命令；Enter 运行，Esc 关闭，再按 Win+R 收起。
+  Win+X 菜单里的“运行”也改为打开这个面板。
+- Win+N：打开 Smooth 主面板的“通知”页（同时显示日历）；再按一次 Win+N 收起。
+- Win+W：打开 Smooth 主面板（小组件/主面板入口）；再按一次收起。
+- Win+D：显示桌面/恢复窗口；Win+M：最小化所有窗口；Win+Shift+M：恢复最小化的窗口。
+  这三项通过 Windows Shell 的 ToggleDesktop / MinimizeAll / UndoMinimizeALL 执行，失败时回放原快捷键给 Windows。
+- 设置 → 快捷键的“全部快捷键”列表加入 Win+R、Win+N、Win+W、Win+D、Win+M。
+
+### Fixed
+
+- Win+X 的系统快捷菜单改为与其它键盘面板一致的胶囊锚点；再次按 Win+X 收起（0.5.3 已修，此处一并记录）。
+
+## 0.5.3
+
+### Fixed
+
+- Win+X 的快捷菜单改为从栏中央的胶囊（问候语所在的位置）向上展开，与其它键盘面板的锚点一致，不再固定在屏幕左下角。
+- 再次按 Win+X 会收起已经打开的 Win+X 菜单；菜单未能显示时仍通过回放把 Win+X 交还 Windows 原生。
+
+## 0.5.2 — 简体中文本地分支
+
+### New
+
+- 简体中文界面：界面文案、日期/星期/月份、数量词和提示语全部中文化；Settings → General → Language 增加“简体中文”，
+  系统语言为中文时“Automatic”也会自动选择中文。
+- 通知页的 Agents：除 T3 Code 外，还读取 DeepSeek Harness（会话状态缓存）和 MiniMax Code（runtime-state.sqlite）的线程状态；
+  “需要时”与“完成时也提醒”对三个来源都生效，消息胶囊会显示来源应用图标。
+- Win+X：Smooth 自己的玻璃风格系统快捷菜单，按 Windows 原生 Win+X 快捷方式实现——桌面；运行、搜索、文件资源管理器、
+  控制面板、任务管理器；Windows PowerShell、Windows PowerShell（管理员）、计算机管理、磁盘管理、网络连接、设备管理器、
+  系统、事件查看器、电源选项、移动中心、应用和功能；以及“关机或注销”子菜单。
+  仅在 Smooth 正在运行且能显示菜单时接管；未运行、关闭 Windows 键接管、游戏让位或菜单弹不出时，Win+X 回到 Windows 原生菜单。
+
+### Changed
+
+- 版本号 0.5.0 → 0.5.2（本地分支）。
+- 本分支的配置关闭上游更新检查（general.updates = false），避免官方英文版覆盖本地改动。
+
+### Known limits
+
+- DeepSeek Harness 桌面端只把工作轮次、待回答问题与标题写入状态缓存；待审批和失败没有可读的落盘字段，
+  因此 DSH 只区分“工作中 / 等待你的回答 / 完成”，审批等待按“工作中”显示。
+- 点击 DSH / MiniMax Code 的代理通知会把对应应用带到前台（dsh://open、minimax-cn://open），不能像 T3 Code 那样精确跳到某个会话。
+- MiniMax Code 的“等待你的回答”来自 questionnaire_requests（未回答且未关闭）；其子任务状态会汇总到所属主会话。
 
 ## 0.5.0
 
