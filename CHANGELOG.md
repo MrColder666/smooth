@@ -3,6 +3,19 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.3 — AI 用量支持 WorkBuddy
+
+### New
+
+- “AI 额度”面板现在多了一个 WorkBuddy 账号：最近一周的每个会话各占一条，条的名字就是会话标题，长度是它的上下文窗口已经用了多少。
+- 设置 → AI 额度里多了一个 WorkBuddy 开关，可以单独关掉这一项；账号列表里也可以把它放到栏上、留在面板里或隐藏。
+
+### Changed
+
+- 只读 `~/.workbuddy/workbuddy.db` 的 `session_usage` 与 `sessions` 两张表（只读打开并带忙等待，绝不写入）。已删除的会话、后台自动化任务和超过一周的旧会话不显示；同一标题的会话只留最新的一条。
+- WorkBuddy 的套餐总额和积分余额在它的登录态后面，本机没有留下，所以这里不做任何猜测，也不去碰它的登录信息。面板里显示的只有它自己写下来的上下文占用。
+- 没有新增文案，16 种语言的文件未改动。
+
 ## 0.6.2 — AI 栏支持 WorkBuddy
 
 ### New

@@ -53,6 +53,14 @@ fn live_readers() {
         }
     }
     println!("stamp: {:?}", smooth_platform::agents::all_stamp());
+    let plans = smooth_platform::agents::workbuddy_plans();
+    println!("WorkBuddy usage: {} accounts", plans.len());
+    for p in &plans {
+        println!("  {} | {} | seen={} | spare={}", p.id, p.maker, p.seen, p.spare);
+        for w in &p.windows {
+            println!("    window {:?}: {:.1}% resets_at={} length={}", w.label, w.used, w.resets_at, w.length);
+        }
+    }
     println!("open dsh: {:?}", smooth_platform::agents::open_link("dsh:test"));
     println!("open minimax: {:?}", smooth_platform::agents::open_link("minimax:test"));
     println!("open workbuddy: {:?}", smooth_platform::agents::open_link("workbuddy:test"));

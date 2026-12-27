@@ -388,6 +388,8 @@ pub struct Found {
     pub t3: Option<usize>,
     /// The Claude app writes its limits down here.
     pub claude: bool,
+    /// Accounts WorkBuddy wrote down; `None` when it is not on this PC.
+    pub workbuddy: Option<usize>,
     /// Accounts in each source of one's own.
     pub own: Vec<usize>,
 }
@@ -444,7 +446,7 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, own: vec![] };
+        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, own: vec![], workbuddy: None };
         if cfg.t3 {
             all.extend(t3);
         }
@@ -455,6 +457,12 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             };
             found.own.push(own.len());
             all.extend(own);
+        }
+        // After the accounts of the other services, as one more account among them.
+        let workbuddy = os::agents::workbuddy_plans();
+        found.workbuddy = os::agents::has_workbuddy().then_some(workbuddy.len());
+        if cfg.workbuddy {
+            all.extend(workbuddy);
         }
         all = usage::merge(all);
         // Claude and Codex first, accounts of one service together.

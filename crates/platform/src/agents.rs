@@ -4,6 +4,7 @@ use crate::sqlite::Db;
 use smooth_core::agents::{
     measure_timeline, Agent, Ask, OptionItem, Phase, Progress, Question, Row, Source, Timeline, TimelineTask,
 };
+use smooth_core::usage::{Plan, Window};
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::fs::File;
@@ -609,6 +610,56 @@ pub fn workbuddy_agents() -> Vec<Agent> {
     out
 }
 
+// ---------------------------------------------------------------- WorkBuddy usage
+
+/// How full the context of each conversation of the last week is, newest first. What is left of
+/// the plan itself sits behind the login of the account, so it is not guessed here.
+const WB_USAGE: &CStr = c"
+SELECT s.id, COALESCE(s.custom_title,''), COALESCE(s.title,''), u.used, u.size, COALESCE(u.updated_at,0)
+FROM session_usage u
+JOIN sessions s ON s.id = u.session_id
+WHERE COALESCE(s.deleted_at,0) <= 0
+  AND COALESCE(s.is_background_automation,0) = 0
+  AND COALESCE(s.released_from_automation_id,'') = ''
+  AND u.used > 0 AND u.size > 0
+  AND COALESCE(u.updated_at,0) > (CAST(strftime('%s','now') AS INTEGER) * 1000 - 604800000)
+ORDER BY COALESCE(u.updated_at,0) DESC LIMIT 5";
+
+/// A window for every conversation, under its own name, and when the newest one was written down.
+/// A conversation has no clock of its own: nothing here says when it starts over.
+fn wb_windows(rows: Vec<Vec<String>>) -> (Vec<Window>, i64) {
+    let mut out: Vec<Window> = vec![];
+    let mut seen = 0;
+    for r in rows {
+        let Ok([id, custom, title, used, size, updated]) = <[String; 6]>::try_from(r) else { continue };
+        let (Ok(used), Ok(size)) = (used.parse::<f32>(), size.parse::<f32>()) else { continue };
+        if id.is_empty() || used <= 0.0 || size <= 0.0 {
+            continue;
+        }
+        let label = [custom.trim(), title.trim()].into_iter().find(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| id.chars().take(8).collect());
+        // Two conversations of one name could not be told apart.
+        if out.iter().any(|w| w.label == label) {
+            continue;
+        }
+        out.push(Window { label, used: (used / size * 100.0).clamp(0.0, 100.0), resets_at: 0, length: 0 });
+        seen = seen.max(updated.parse::<i64>().unwrap_or(0) / 1000);
+    }
+    (out, seen)
+}
+
+/// One account: a bar for every conversation of the last week, named after it. Only what
+/// WorkBuddy wrote down itself is read; the database is never written to.
+pub fn workbuddy_plans() -> Vec<Plan> {
+    let Some(root) = workbuddy_root() else { return vec![] };
+    let Some(db) = Db::open(&root.join("workbuddy.db")) else { return vec![] };
+    let Some(rows) = db.rows(WB_USAGE, 0) else { return vec![] };
+    let (windows, seen) = wb_windows(rows);
+    (!windows.is_empty())
+        .then(|| Plan { id: "workbuddy".into(), name: "WorkBuddy".into(), maker: "WorkBuddy".into(), windows, seen, spare: 0 })
+        .into_iter()
+        .collect()
+}
+
 // ---------------------------------------------------------------- all sources
 
 fn mix(h: u64, v: u64) -> u64 {
@@ -899,5 +950,26 @@ mod tests {
         assert!(open_link("workbuddy:").is_none());
         assert_eq!(open_link("dsh:session-1").as_deref(), Some("dsh://open"));
         assert_eq!(open_link("minimax:1").as_deref(), Some("minimax-cn://open"));
+    }
+
+    #[test]
+    fn every_conversation_is_a_window_of_its_own() {
+        let row = |id: &str, custom: &str, title: &str, used: &str, size: &str, at: &str| vec![id.to_string(), custom.to_string(), title.to_string(), used.to_string(), size.to_string(), at.to_string()];
+        let (w, seen) = wb_windows(vec![
+            row("abcdef012345", "", "One", "150000", "300000", "1798357249331"),
+            row("broken", "", "Not a number", "x", "300000", "0"),
+            row("", "", "No id", "1", "2", "0"),
+            row("second", "Own name", "Title", "30000", "300000", "1798357228427"),
+            row("third", "", "One", "1", "2", "0"),
+            row("empty", "", "Nothing used", "0", "300000", "0"),
+            row("nameless", "", "  ", "60000", "300000", "1798357000000"),
+            vec!["five".into(), "columns".into(), "only".into(), "1".into(), "2".into()],
+        ]);
+        assert_eq!(w.len(), 3, "a broken, nameless, repeated or empty row is left out");
+        assert_eq!(w[0], Window { label: "One".into(), used: 50.0, resets_at: 0, length: 0 });
+        assert_eq!((w[1].label.as_str(), w[1].used), ("Own name", 10.0));
+        assert_eq!((w[2].label.as_str(), w[2].used), ("nameless", 20.0), "without a name the id stands in");
+        assert_eq!(seen, 1798357249);
+        assert!(wb_windows(vec![]).0.is_empty());
     }
 }
