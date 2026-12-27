@@ -74,3 +74,45 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
         Ok(out)
     }
 }
+
+/// POST to a loopback service only. Smooth never sends the user's local tokens anywhere else.
+pub fn post_local(url: &str, headers: &str, body: &[u8]) -> Result<String> {
+    unsafe {
+        let wide: Vec<u16> = url.encode_utf16().collect();
+        let mut u = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, ..Default::default() };
+        WinHttpCrackUrl(&wide, 0, &mut u)?;
+        if u.nScheme != WINHTTP_INTERNET_SCHEME_HTTP {
+            return Err(E_INVALIDARG.into());
+        }
+        let host = String::from_utf16_lossy(std::slice::from_raw_parts(u.lpszHostName.0, u.dwHostNameLength as usize));
+        if host != "127.0.0.1" && host != "localhost" && host != "[::1]" {
+            return Err(E_INVALIDARG.into());
+        }
+        let host_h = HSTRING::from(host);
+        let path = HSTRING::from_wide(std::slice::from_raw_parts(u.lpszUrlPath.0, wide.as_ptr_range().end.offset_from(u.lpszUrlPath.0) as usize));
+        let agent = HSTRING::from(concat!("Smooth/", env!("CARGO_PKG_VERSION")));
+        let s = Handle::new(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_NO_PROXY, None, None, 0))?;
+        WinHttpSetTimeouts(s.0, 1500, 1500, 2000, 5000)?;
+        let c = Handle::new(WinHttpConnect(s.0, &host_h, u.nPort, 0))?;
+        let r = Handle::new(WinHttpOpenRequest(c.0, w!("POST"), &path, None, None, std::ptr::null(), WINHTTP_OPEN_REQUEST_FLAGS(0)))?;
+        let headers: Vec<u16> = headers.encode_utf16().collect();
+        WinHttpSendRequest(r.0, Some(&headers), Some(body.as_ptr() as _), body.len() as u32, body.len() as u32, 0)?;
+        WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
+        let (mut code, mut n) = (0u32, 4u32);
+        WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;
+        if code != 200 {
+            return Err(Error::new(status(code), format!("HTTP {code}")));
+        }
+        let mut out = vec![];
+        let mut b = [0u8; 16384];
+        loop {
+            let mut n = 0;
+            WinHttpReadData(r.0, b.as_mut_ptr() as _, b.len() as u32, &mut n)?;
+            if n == 0 || out.len() > LIMIT {
+                break;
+            }
+            out.extend_from_slice(&b[..n as usize]);
+        }
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+}

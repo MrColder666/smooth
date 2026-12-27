@@ -18,6 +18,24 @@ pub enum Key {
     Quick,
     Tray,
     Search,
+    /// Win+X: the system shortcuts in Smooth's own menu.
+    WinX,
+    /// Win+R: Smooth's Run panel.
+    Run,
+    /// Win+N: Smooth's notifications.
+    Notify,
+    /// Win+W: Smooth's widgets / home panel.
+    Widgets,
+    /// Win+D: show the desktop.
+    Desktop,
+    /// Win+M: minimise all windows.
+    MinimizeAll,
+    /// Win+Shift+M: bring back the minimised windows.
+    UndoMinimizeAll,
+    /// Win+Ctrl+Left / Right: the previous or next virtual desktop.
+    DeskSwitch(i32),
+    /// Win+Ctrl+D: a new virtual desktop.
+    DeskNew,
     /// Win+V: what was copied.
     Clips,
     /// Alt+Tab pressed; true goes backwards.
@@ -35,6 +53,11 @@ pub static WIN: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+/// True while Smooth's tray host occupies the `Shell_TrayWnd` class and Explorer's own
+/// virtual-desktop shortcuts cannot find the real taskbar.
+pub static DESKTOP: AtomicBool = AtomicBool::new(false);
+/// True while Smooth can show its own Win+X menu. When false, Win+X stays with Windows.
+pub static WINX_READY: AtomicBool = AtomicBool::new(false);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -76,9 +99,11 @@ struct Verdict {
 }
 struct On {
     win: bool,
+    winx: bool,
     alt_tab: bool,
     volume: bool,
     clips: bool,
+    desktop: bool,
     switching: bool,
 }
 
@@ -95,7 +120,7 @@ impl Machine {
     /// running as administrator keeps its keys to itself. Without this the letters typed next
     /// would be taken for shortcuts.
     fn agree(&mut self, vk: u16, h: Held) {
-        if matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU | VK_LSHIFT | VK_RSHIFT | VK_SHIFT | VK_LCONTROL | VK_RCONTROL) {
+        if matches!(VIRTUAL_KEY(vk), VK_LWIN | VK_RWIN | VK_LMENU | VK_RMENU | VK_MENU | VK_LSHIFT | VK_RSHIFT | VK_SHIFT | VK_LCONTROL | VK_RCONTROL | VK_CONTROL) {
             // These change with this very event.
             return;
         }
@@ -105,6 +130,7 @@ impl Machine {
         if !h.ctrl {
             self.down[VK_LCONTROL.0 as usize] = false;
             self.down[VK_RCONTROL.0 as usize] = false;
+            self.down[VK_CONTROL.0 as usize] = false;
         }
         if !h.win {
             self.down[VK_LWIN.0 as usize] = false;
@@ -189,13 +215,37 @@ impl Machine {
             return Verdict { swallow: true, mask: false, key: down.then_some(Key::SwitchKey(vk)) };
         }
         if self.win {
-            if !self.alt && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
+            let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize] || self.down[VK_CONTROL.0 as usize];
+            if !self.alt && on.desktop && ctrl && down && !self.shift {
+                // Smooth's tray host is called Shell_TrayWnd, so Explorer's own virtual
+                // desktop hotkeys cannot find the real taskbar. Answer the common ones
+                // here and leave the switching to the Shell's virtual-desktop service.
+                let k = match vk {
+                    0x25 => Some(Key::DeskSwitch(-1)),
+                    0x27 => Some(Key::DeskSwitch(1)),
+                    0x44 => Some(Key::DeskNew),
+                    _ => None,
+                };
+                if let Some(k) = k {
+                    self.kept = true;
+                    self.used = true;
+                    return Verdict { swallow: true, mask: false, key: (!was).then_some(k) };
+                }
+            }
+            if !self.alt && !ctrl {
                 let k = match vk {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
                     0x42 if !self.shift => Some(Key::Tray),
+                    0x58 if !self.shift && on.winx => Some(Key::WinX),
+                    0x44 if !self.shift => Some(Key::Desktop),
+                    0x4D if self.shift => Some(Key::UndoMinimizeAll),
+                    0x4D if !self.shift => Some(Key::MinimizeAll),
+                    0x4E if !self.shift => Some(Key::Notify),
+                    0x52 if !self.shift => Some(Key::Run),
+                    0x57 if !self.shift => Some(Key::Widgets),
                     // Win+Shift+S is a screenshot and stays with Windows.
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
                     _ => None,
@@ -235,6 +285,28 @@ pub fn paste() {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
 }
+/// Hand a Windows-key shortcut back to Windows. The events carry our mark, so our
+/// own hook ignores them and the shell receives the shortcut as if the user had pressed it.
+pub fn replay_shortcut(vk: u16, shift: bool) {
+    let mut seq = Vec::with_capacity(6);
+    seq.push(press(VK_LWIN, false));
+    if shift {
+        seq.push(press(VK_LSHIFT, false));
+    }
+    seq.push(press(VIRTUAL_KEY(vk), false));
+    seq.push(press(VIRTUAL_KEY(vk), true));
+    if shift {
+        seq.push(press(VK_LSHIFT, true));
+    }
+    seq.push(press(VK_LWIN, true));
+    unsafe {
+        SendInput(&seq, size_of::<INPUT>() as i32);
+    }
+}
+/// Hand Win+X back to Windows.
+pub fn replay_win_x() {
+    replay_shortcut(0x58, false);
+}
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
 pub fn busy() -> bool {
     [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_RETURN, VK_V].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)
@@ -246,7 +318,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
+                let on = On { win: WIN.load(Relaxed), winx: WINX_READY.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), desktop: DESKTOP.load(Relaxed), switching: SWITCHING.load(Relaxed) };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
@@ -324,7 +396,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false };
+    const ALL: On = On { win: true, winx: true, alt_tab: true, volume: true, clips: true, desktop: true, switching: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -351,6 +423,44 @@ mod tests {
         assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::App(2, false)) });
         assert_eq!(v[2], Verdict { swallow: true, ..Default::default() }, "holding the key does not repeat");
         assert_eq!(v[4], Verdict { swallow: false, mask: true, key: None }, "start must not open afterwards");
+    }
+    #[test]
+    fn win_x_is_ours_only_when_windows_keys_are_taken_over() {
+        let keys = [(LWIN, true), (0x58, true), (0x58, false), (LWIN, false)];
+        let v = run(&mut Machine::default(), &ALL, &keys);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::WinX) });
+        let off = On { win: false, ..ALL };
+        let v = run(&mut Machine::default(), &off, &keys);
+        assert!(v.iter().all(|v| *v == Verdict::default()));
+        let not_ready = On { winx: false, ..ALL };
+        let v = run(&mut Machine::default(), &not_ready, &keys);
+        assert!(v.iter().all(|v| *v == Verdict::default()));
+        // Win+Shift+X is somebody else's shortcut.
+        let shifted = [(LWIN, true), (VK_LSHIFT.0, true), (0x58, true), (0x58, false), (VK_LSHIFT.0, false), (LWIN, false)];
+        let v = run(&mut Machine::default(), &ALL, &shifted);
+        assert!(v.iter().all(|v| v.key.is_none()));
+    }
+    #[test]
+    fn run_notifications_widgets_and_desktop_are_ours() {
+        let one = |vk: u16, shift: bool| {
+            let mut keys = vec![(LWIN, true)];
+            if shift {
+                keys.push((VK_LSHIFT.0, true));
+            }
+            keys.extend([(vk, true), (vk, false)]);
+            if shift {
+                keys.push((VK_LSHIFT.0, false));
+            }
+            keys.push((LWIN, false));
+            run(&mut Machine::default(), &ALL, &keys).into_iter().find_map(|v| v.key)
+        };
+        assert_eq!(one(0x52, false), Some(Key::Run));
+        assert_eq!(one(0x4E, false), Some(Key::Notify));
+        assert_eq!(one(0x57, false), Some(Key::Widgets));
+        assert_eq!(one(0x44, false), Some(Key::Desktop));
+        assert_eq!(one(0x4D, false), Some(Key::MinimizeAll));
+        assert_eq!(one(0x4D, true), Some(Key::UndoMinimizeAll));
+        assert_eq!(one(0x53, true), None, "Win+Shift+S stays with Windows");
     }
     #[test]
     fn what_was_copied() {
@@ -408,8 +518,35 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false };
+        let off = On { win: false, winx: false, alt_tab: false, volume: false, clips: false, desktop: false, switching: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
+    }
+    #[test]
+    fn ctrl_win_arrows_and_new_desktop_are_ours_only_with_the_tray_host() {
+        const CTRL: u16 = VK_LCONTROL.0;
+        const LEFT: u16 = VK_LEFT.0;
+        const RIGHT: u16 = VK_RIGHT.0;
+        // Pressed Win first, then Ctrl, then the arrow.
+        let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (CTRL, true), (RIGHT, true), (RIGHT, false), (CTRL, false), (LWIN, false)]);
+        assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(Key::DeskSwitch(1)) });
+        assert!(v[3].swallow, "the key release follows its press");
+        assert!(!v[4].swallow, "Ctrl was never eaten, so its release goes through");
+        assert_eq!(v[5], Verdict::default(), "Win was used, so its release must not open Start");
+        // Pressed Ctrl first, then Win, then Left or D.
+        for (vk, key) in [(LEFT, Key::DeskSwitch(-1)), (0x44, Key::DeskNew)] {
+            let v = run(&mut Machine::default(), &ALL, &[(CTRL, true), (LWIN, true), (vk, true), (vk, false), (LWIN, false), (CTRL, false)]);
+            assert_eq!(v[2], Verdict { swallow: true, mask: false, key: Some(key) });
+            assert!(v[3].swallow, "the release stays with us");
+        }
+        // With no tray host the shortcuts belong to Windows.
+        let off = On { desktop: false, ..ALL };
+        let v = run(&mut Machine::default(), &off, &[(CTRL, true), (LWIN, true), (0x44, true), (LWIN, false), (CTRL, false)]);
+        assert!(v.iter().all(|v| !v.swallow && v.key.is_none()), "Ctrl+Win+D passes through");
+        // Ctrl+Win+D is not Win+D, even though both use D.
+        assert!(v[2].key.is_none());
+        // Shift means moving windows, which stays with Windows.
+        let v = run(&mut Machine::default(), &ALL, &[(CTRL, true), (LWIN, true), (VK_LSHIFT.0, true), (RIGHT, true)]);
+        assert!(v.iter().all(|v| !v.swallow && v.key.is_none()));
     }
 }

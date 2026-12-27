@@ -1,9 +1,10 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+exclude = ["vendor/winvd"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.11"
 edition = "2021"
 rust-version = "1.90"
 license = "GPL-3.0-only"

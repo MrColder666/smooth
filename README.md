@@ -2,6 +2,25 @@
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 
+> **简体中文本地分支（v0.5.11）**
+>
+> - 完整简体中文界面（550 条文案 + 日期/星期/月份/数量词），设置 → 通用 → 语言可选“简体中文”，自动模式在中文 Windows 上也会选中中文。
+> - 通知页 Agents 支持 **T3 Code / DeepSeek Harness / MiniMax Code**；点击通知会聚焦对应应用。
+> - **AI 栏**：有 AI 工作时，中央问候胶囊显示它的状态；点击打开 **AI 总览**，显示 DeepSeek Harness 与 MiniMax Code 的任务、轮次/步数和待答问题。DSH 的 `continued` 单问题可直接点选项或输入文字提交（通过 Harness 自己的本地 API）；其余问题与 MiniMax 问卷显示题干和选项，并一键打开原应用作答。
+>   MiniMax Code 目前没有外部可调用的回答接口，因此它的问卷在 Smooth 中展示并可跳转作答；未尝试写它的数据库或绕过界面。
+> - **电源模式 → 最安静**：最佳能效 + 处理器上限 35% / 下限 5%，离开时恢复原设置。风扇转速由联想固件/EC 控制，Smooth 只通过低发热策略间接压低风扇，不直接写风扇。
+> - **Win+X** 打开 Smooth 玻璃风格的系统快捷菜单（本机原生 Win+X 的全部 17 项 + “关机或注销”子菜单），从栏中央的胶囊向上展开，再按一次 Win+X 收起。
+> - v0.5.4：**Win+R** 打开 Smooth 运行面板（Win+X 的“运行”同步改用它）；**Win+N** 打开主面板通知页；**Win+W** 打开主面板；
+>   **Win+D / Win+M / Win+Shift+M** 接管显示桌面 / 最小化全部 / 恢复最小化窗口。
+>   当 Smooth 未运行、关闭“Windows 键”接管、进入游戏让位，或菜单无法弹出时，Win+X 自动交还 Windows 原生界面。
+> - v0.5.6：Win+D / Win+M / Win+Shift+M 改为回放带标记的原生快捷键（Shell COM 在隐藏任务栏时返回成功但不工作）；
+>   开机自启改为最高权限的登录计划任务，解决 DSH 等管理员应用在前台时 Smooth 的键盘钩子和拖拽被 UIPI 拦截、Win 键退回原生开始菜单的问题。
+> - v0.5.7：新增 `Smooth Boot`（SYSTEM）开机等待器，检测到用户登录后以最高权限启动 Smooth（`Smooth Elevated` 任务）与 Pane；本机快速启动会跳过启动触发器的关机再开机，由同一等待器的登录触发器兜底。
+> - v0.5.8：修复等待器把自身 `smooth.exe --boot-waiter` 误判为 Smooth 已运行而不启动界面的问题。
+> - v0.5.11：顶栏 DSH 状态胶囊与 AI 总览卡片显示 DSH 时间线插件当前活动任务树的加权分段进度条、百分比与标题；修复接管任务栏时 `Win+Ctrl+←/→` 与 `Win+Ctrl+D` 虚拟桌面快捷键失效（Smooth 在独立单线程 COM 线程中直接调用 Windows 11 虚拟桌面接口完成切换/新建）。
+> - 本分支关闭上游更新检查（`[general] updates = false`），避免被官方英文版覆盖。
+> - 源码：`D:\AI\Deepseek Harness\smooth-zh`（在 v0.5.0 基础上修改，版本 v0.5.11）。
+
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
 Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program

@@ -37,28 +37,198 @@ pub enum Mode {
     Efficiency,
     Balanced,
     Performance,
+    /// Best efficiency plus a hard processor ceiling and boost off.
+    Quiet,
 }
 const EFFICIENCY: GUID = GUID::from_u128(0x961cc777_2547_4f9d_8174_7d86181b8a7a);
 const BETTER: GUID = GUID::from_u128(0x3af9b8d9_7c97_431d_ad78_34a8bfea439f);
 const BEST: GUID = GUID::from_u128(0xded574b5_45a0_4f42_8737_46345c09c238);
+const SUB_PROCESSOR: GUID = GUID::from_u128(0x54533251_82be_4824_96c1_47b60b740d00);
+const PROC_MIN: GUID = GUID::from_u128(0x893dee8e_2bef_41e0_89c6_b55d0929964c);
+const PROC_MAX: GUID = GUID::from_u128(0xbc5038f7_23e0_4960_96da_33abaf5935ec);
+const PROC_BOOST: GUID = GUID::from_u128(0xbe337238_0d82_4146_a960_0f3749d470c7);
+/// The quiet mode's processor ceiling and floor, in percent.
+pub const QUIET_MIN: u32 = 5;
+pub const QUIET_MAX: u32 = 35;
+pub const QUIET_BOOST: u32 = 0;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Quiet {
+    scheme: u128,
+    min_ac: u32,
+    min_dc: u32,
+    max_ac: u32,
+    max_dc: u32,
+    #[serde(default)]
+    boost_ac: Option<u32>,
+    #[serde(default)]
+    boost_dc: Option<u32>,
+}
+
+fn quiet_file() -> std::path::PathBuf {
+    crate::util::data_dir().join("quiet-power.json")
+}
+fn quiet_saved() -> Option<Quiet> {
+    serde_json::from_str(&std::fs::read_to_string(quiet_file()).ok()?).ok()
+}
+fn active_scheme() -> Option<GUID> {
+    unsafe {
+        let mut p = std::ptr::null_mut();
+        if PowerGetActiveScheme(None, &mut p).is_ok() && !p.is_null() {
+            let g = *p;
+            let _ = LocalFree(Some(HLOCAL(p as _)));
+            Some(g)
+        } else {
+            None
+        }
+    }
+}
+fn overlay() -> Option<GUID> {
+    unsafe {
+        let f: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(powrprof(s!("PowerGetEffectiveOverlayScheme"))?);
+        let mut g = GUID::zeroed();
+        (f(&mut g) == 0).then_some(g)
+    }
+}
+fn pair(scheme: &GUID, setting: &GUID) -> Option<(u32, u32)> {
+    unsafe {
+        let (mut ac, mut dc) = (0u32, 0u32);
+        let sub = Some(&SUB_PROCESSOR as *const GUID);
+        let set = Some(setting as *const GUID);
+        if PowerReadACValueIndex(None, Some(scheme as *const GUID), sub, set, &mut ac).0 != 0 {
+            return None;
+        }
+        if PowerReadDCValueIndex(None, Some(scheme as *const GUID), sub, set, &mut dc) != 0 {
+            return None;
+        }
+        Some((ac, dc))
+    }
+}
+fn write_pair(scheme: &GUID, setting: &GUID, ac: u32, dc: u32) -> bool {
+    unsafe {
+        let sub = Some(&SUB_PROCESSOR as *const GUID);
+        let set = Some(setting as *const GUID);
+        PowerWriteACValueIndex(None, scheme as *const GUID, sub, set, ac).0 == 0
+            && PowerWriteDCValueIndex(None, scheme as *const GUID, sub, set, dc) == 0
+    }
+}
+/// Make Windows re-read the active scheme so the new processor limits apply now.
+fn apply(scheme: &GUID) {
+    unsafe {
+        let _ = PowerSetActiveScheme(None, Some(scheme as *const GUID));
+    }
+}
+fn quiet_current() -> bool {
+    let Some(s) = quiet_saved() else { return false };
+    let Some(active) = active_scheme() else { return false };
+    active.to_u128() == s.scheme
+        && pair(&active, &PROC_MIN) == Some((QUIET_MIN, QUIET_MIN))
+        && pair(&active, &PROC_MAX) == Some((QUIET_MAX, QUIET_MAX))
+        && (s.boost_ac.is_none() || pair(&active, &PROC_BOOST) == Some((QUIET_BOOST, QUIET_BOOST)))
+}
+/// Put the saved processor values back. Keeps the file if any write fails, so a
+/// later attempt can finish the job instead of leaving a hidden ceiling behind.
+fn restore_quiet() -> bool {
+    let Some(s) = quiet_saved() else { return true };
+    let scheme = GUID::from_u128(s.scheme);
+    let ok = write_pair(&scheme, &PROC_MIN, s.min_ac, s.min_dc)
+        && write_pair(&scheme, &PROC_MAX, s.max_ac, s.max_dc)
+        && match (s.boost_ac, s.boost_dc) {
+            (Some(ac), Some(dc)) => write_pair(&scheme, &PROC_BOOST, ac, dc),
+            _ => true,
+        };
+    apply(&scheme);
+    if ok {
+        let _ = std::fs::remove_file(quiet_file());
+    }
+    ok
+}
 
 fn powrprof(name: PCSTR) -> Option<unsafe extern "system" fn() -> isize> {
     unsafe { GetProcAddress(LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?, name) }
 }
 /// The slider in Windows' power settings. `None` when the current plan has no modes.
 pub fn mode() -> Option<Mode> {
-    unsafe {
-        let f: unsafe extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(powrprof(s!("PowerGetEffectiveOverlayScheme"))?);
-        let mut g = GUID::zeroed();
-        (f(&mut g) == 0).then_some(match g {
-            EFFICIENCY => Mode::Efficiency,
-            BEST | BETTER => Mode::Performance,
-            _ => Mode::Balanced,
-        })
-    }
+    let g = overlay()?;
+    Some(match g {
+        EFFICIENCY if quiet_current() => Mode::Quiet,
+        EFFICIENCY => Mode::Efficiency,
+        BEST | BETTER => Mode::Performance,
+        _ => Mode::Balanced,
+    })
 }
 pub fn set_mode(m: Mode) -> bool {
     unsafe {
+        if m == Mode::Quiet {
+            if quiet_current() {
+                let Some(f) = powrprof(s!("PowerSetActiveOverlayScheme")) else { return false };
+                let f: unsafe extern "system" fn(GUID) -> u32 = std::mem::transmute(f);
+                return f(EFFICIENCY) == 0;
+            }
+            // A stale snapshot (for example after the user changed Windows'
+            // own settings) is returned before a fresh baseline is taken.
+            if !restore_quiet() {
+                return false;
+            }
+            let Some(scheme) = active_scheme() else { return false };
+            let (Some((min_ac, min_dc)), Some((max_ac, max_dc))) = (pair(&scheme, &PROC_MIN), pair(&scheme, &PROC_MAX))
+            else {
+                return false;
+            };
+            // Some machines do not expose the boost setting through this API even
+            // though powercfg knows it. In that case the hard frequency ceiling is
+            // still the quiet mode's guarantee.
+            let boost = pair(&scheme, &PROC_BOOST);
+            let original = Quiet {
+                scheme: scheme.to_u128(),
+                min_ac,
+                min_dc,
+                max_ac,
+                max_dc,
+                boost_ac: boost.map(|b| b.0),
+                boost_dc: boost.map(|b| b.1),
+            };
+            let limited = write_pair(&scheme, &PROC_MIN, QUIET_MIN, QUIET_MIN)
+                && write_pair(&scheme, &PROC_MAX, QUIET_MAX, QUIET_MAX)
+                && boost.is_none_or(|_| write_pair(&scheme, &PROC_BOOST, QUIET_BOOST, QUIET_BOOST));
+            if !limited {
+                let _ = write_pair(&scheme, &PROC_MIN, min_ac, min_dc);
+                let _ = write_pair(&scheme, &PROC_MAX, max_ac, max_dc);
+                if let (Some(ac), Some(dc)) = (boost.map(|b| b.0), boost.map(|b| b.1)) {
+                    let _ = write_pair(&scheme, &PROC_BOOST, ac, dc);
+                }
+                apply(&scheme);
+                return false;
+            }
+            let path = quiet_file();
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let saved = serde_json::to_vec(&original).ok().is_some_and(|b| std::fs::write(&path, b).is_ok());
+            if !saved {
+                let _ = write_pair(&scheme, &PROC_MIN, min_ac, min_dc);
+                let _ = write_pair(&scheme, &PROC_MAX, max_ac, max_dc);
+                if let (Some(ac), Some(dc)) = (boost.map(|b| b.0), boost.map(|b| b.1)) {
+                    let _ = write_pair(&scheme, &PROC_BOOST, ac, dc);
+                }
+                apply(&scheme);
+                return false;
+            }
+            let Some(f) = powrprof(s!("PowerSetActiveOverlayScheme")) else {
+                let _ = restore_quiet();
+                return false;
+            };
+            let f: unsafe extern "system" fn(GUID) -> u32 = std::mem::transmute(f);
+            apply(&scheme);
+            if f(EFFICIENCY) != 0 {
+                let _ = restore_quiet();
+                return false;
+            }
+            return true;
+        }
+        if !restore_quiet() {
+            return false;
+        }
         let Some(f) = powrprof(s!("PowerSetActiveOverlayScheme")) else { return false };
         // The id is passed by value; on 64-bit Windows that means a pointer to a copy.
         let f: unsafe extern "system" fn(GUID) -> u32 = std::mem::transmute(f);
@@ -66,6 +236,7 @@ pub fn set_mode(m: Mode) -> bool {
             Mode::Efficiency => EFFICIENCY,
             Mode::Balanced => GUID::zeroed(),
             Mode::Performance => BEST,
+            Mode::Quiet => EFFICIENCY,
         }) == 0
     }
 }

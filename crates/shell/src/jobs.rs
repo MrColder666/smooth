@@ -62,6 +62,8 @@ pub enum Msg {
     Updated(Result<(), String>),
     /// The threads of T3 Code, if they could be read.
     Agents(Option<Vec<Agent>>),
+    /// A question answer went to, or was refused by, the app's local API.
+    Answered(Result<bool, String>),
     /// A small picture of the desktop, its colour, and blurred ones for glass, by screen.
     Wallpaper(Pixels, Option<Color>, Vec<(isize, Pixels)>),
     Wallpapers(Vec<String>),
@@ -306,7 +308,13 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
+    let lang = if smooth_core::i18n::chinese() {
+        "zh"
+    } else if smooth_core::i18n::polish() {
+        "pl"
+    } else {
+        "en"
+    };
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
@@ -376,8 +384,23 @@ fn t3_files() -> Option<Vec<PathBuf>> {
 pub fn agents(link: &Link) {
     let link = link.clone();
     thread("agents", move || {
-        let rows = os::agents::root().and_then(|r| os::agents::read(&r));
-        link.send(Msg::Agents(rows.map(|r| smooth_core::agents::agents(&r))));
+        let mut all = Vec::new();
+        if let Some(root) = os::agents::root() {
+            if let Some(rows) = os::agents::read(&root) {
+                all.extend(smooth_core::agents::agents(&rows));
+            }
+        }
+        all.extend(os::agents::dsh_agents());
+        all.extend(os::agents::minimax_agents());
+        link.send(Msg::Agents(Some(all)));
+    });
+}
+/// Submit one complete Harness question answer without blocking the interface.
+pub fn answer_dsh(link: &Link, agent: String, call: String, answer: serde_json::Value) {
+    let link = link.clone();
+    thread("answer", move || {
+        let result = os::agents::dsh_answer(&agent, &call, &answer);
+        link.send(Msg::Answered(result));
     });
 }
 /// Reads the limits the tools left on this computer, and whatever else the settings name.

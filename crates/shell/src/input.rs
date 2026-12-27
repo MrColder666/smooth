@@ -637,6 +637,8 @@ impl App {
     fn home_field(&self) -> Option<Field> {
         match self.panel()? {
             What::Start => Some(Field::Search),
+            What::Run => Some(Field::Run),
+            What::Agents if self.st.answer_target.is_some() => Some(Field::Answer),
             What::Clips => Some(Field::Clips),
             _ => None,
         }
@@ -738,7 +740,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Answer) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
@@ -975,6 +977,79 @@ impl App {
                 }
             }
             Key::Search => toggle(self, What::Start),
+            Key::Run => {
+                if self.panel() == Some(&What::Run) && !self.soft {
+                    self.close(true);
+                } else {
+                    self.open(What::Run, Some(self.here()), None);
+                    if self.panel() != Some(&What::Run) {
+                        keys::replay_shortcut(0x52, false);
+                    }
+                }
+            }
+            Key::Notify => {
+                let notes = self.panel() == Some(&What::Home) && self.st.tab == Tab::Notes;
+                if notes && !self.soft {
+                    self.close(true);
+                } else {
+                    self.st.tab = Tab::Notes;
+                    self.open(What::Home, Some(self.here()), None);
+                    if self.panel() != Some(&What::Home) {
+                        keys::replay_shortcut(0x4E, false);
+                    }
+                }
+                self.dirty |= topic::LISTS | topic::VIEW;
+            }
+            Key::Widgets => {
+                let home = self.panel() == Some(&What::Home) && self.st.tab == Tab::Stash;
+                if home && !self.soft {
+                    self.close(true);
+                } else {
+                    self.st.tab = Tab::Stash;
+                    self.open(What::Home, Some(self.here()), None);
+                    if self.panel() != Some(&What::Home) {
+                        keys::replay_shortcut(0x57, false);
+                    }
+                }
+                self.dirty |= topic::LISTS | topic::VIEW;
+            }
+            Key::Desktop => {
+                self.close(false);
+                // The Shell's ToggleDesktop reports success even when it does
+                // nothing on Windows 11 with its taskbar hidden. Let Windows
+                // itself handle its shortcut, marked so our hook ignores it.
+                keys::replay_shortcut(0x44, false);
+            }
+            Key::MinimizeAll => {
+                self.close(false);
+                keys::replay_shortcut(0x4D, false);
+            }
+            Key::UndoMinimizeAll => {
+                self.close(false);
+                keys::replay_shortcut(0x4D, true);
+            }
+            Key::DeskSwitch(delta) => {
+                self.close(false);
+                smooth_platform::desk::switch(delta);
+            }
+            Key::DeskNew => {
+                self.close(false);
+                smooth_platform::desk::new_desktop();
+            }
+            Key::WinX => {
+                // Grows out of the pill in the middle of the bar, and a second Win+X tucks it away.
+                let already = self.shown.menu.as_ref().is_some_and(|p| matches!(&p.what, What::Menu(Menu::WinX)));
+                if already {
+                    self.close_menu();
+                } else {
+                    let at = self.keyboard();
+                    self.act(Act::Open(What::Menu(Menu::WinX)), at);
+                    // Could not show our own menu: let Windows open its own.
+                    if self.shown.menu.is_none() {
+                        keys::replay_win_x();
+                    }
+                }
+            }
             Key::Clips => toggle(self, What::Clips),
             Key::Quick => toggle(self, What::Quick(Quick::Main)),
             Key::Tray => {

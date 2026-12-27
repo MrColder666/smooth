@@ -4,7 +4,7 @@ use crate::state::*;
 use crate::ui::*;
 use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
-use smooth_core::agents::{Agent, Phase};
+use smooth_core::agents::{Agent, Ask, OptionItem, Phase, Progress, Question, Source, Timeline};
 use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Agents, Config, Island};
 use smooth_core::date::Date;
@@ -35,14 +35,20 @@ pub fn run(args: &[String]) -> Result<()> {
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
-        smooth_core::i18n::set_polish(has("pl"));
+        smooth_core::i18n::set_language(if has("zh") {
+            smooth_core::config::Lang::Zh
+        } else if has("pl") {
+            smooth_core::config::Lang::Pl
+        } else {
+            smooth_core::config::Lang::En
+        });
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
-            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && !a.contains('=')).collect();
+        let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && *a != "zh" && !a.contains('=')).collect();
             // Sharp enough to be seen from up close.
             crate::icons::SIZE.store(256, std::sync::atomic::Ordering::Relaxed);
             let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -84,6 +90,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     Some(vec![match name {
         "bar" => return Some(vec![]),
         "home" => What::Home,
+        "run" => {
+            st.drafts.insert(Field::Run, TextBox::new("notepad C:\\Windows\\win.ini"));
+            st.field = Some(Field::Run);
+            What::Run
+        }
+        "ai" => {
+            st.agents = Some(vec![ai_preview()]);
+            st.answer_target = Some(("session-demo".into(), "call_demo".into(), "q1".into()));
+            st.cfg.alerts.agents = Agents::All;
+            What::Agents
+        }
         "month" => {
             st.month = true;
             st.tab = Tab::Todo;
@@ -199,6 +216,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
+        "menu-winx" => What::Menu(Menu::WinX),
         "tip" => What::Tip("Visual Studio Code".into()),
         "welcome0" => What::Welcome(0),
         "welcome1" => What::Welcome(1),
@@ -215,6 +233,31 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "toast" => st.toast = st.notes.first().map(|n| Toast { note: n.clone(), until: soon, to: To::Sender }),
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
+                    "work" => {
+                        let mut a = ai_preview();
+                        a.phase = Phase::Working;
+                        a.asks.clear();
+                        st.events.clear();
+                        st.own.clear();
+                        st.track = None;
+                        st.timer = None;
+                        st.notes.clear();
+                        st.toast = None;
+                        st.code = None;
+                        st.shot = None;
+                        st.agents = Some(vec![a]);
+                    }
+                    "ai" => {
+                        st.agents = Some(vec![ai_preview()]);
+                        st.events.clear();
+                        st.own.clear();
+                        st.track = None;
+                        st.timer = None;
+                        st.notes.clear();
+                        st.toast = None;
+                        st.code = None;
+                        st.shot = None;
+                    }
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
@@ -382,7 +425,39 @@ fn new_version(newer: bool) -> Update {
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {
-    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
+    Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase, source: Source::T3, asks: vec![], progress: Progress::default(), timeline: None }
+}
+
+fn ai_preview() -> Agent {
+    let mut agent = Agent::new(Source::Dsh, "session-demo", "夜间模式跟随系统", "smooth-zh", "4-4", Phase::Question);
+    agent.progress = Progress { turns: 4, turn: 4, steps: 27, step: 8, pending: 1 };
+    agent.timeline = Some(Timeline {
+        title: "夜间模式跟随系统".into(),
+        progress: 0.625,
+        done: 0.625,
+        active: 0.1875,
+        pending: 0.1875,
+        blocked: 0.0,
+        status: "active".into(),
+    });
+    agent.asks = vec![Ask {
+        call: "call_demo".into(),
+        title: "外观设置".into(),
+        questions: vec![Question {
+            id: "q1".into(),
+            header: "主题".into(),
+            text: "设置里的主题要跟随系统吗？".into(),
+            detail: "系统切换浅色/深色时，Smooth 会立刻跟着变化。".into(),
+            options: vec![
+                OptionItem { label: "跟随系统".into(), description: "推荐，随 Windows 自动切换".into() },
+                OptionItem { label: "始终深色".into(), description: String::new() },
+                OptionItem { label: "始终浅色".into(), description: String::new() },
+            ],
+            multi: false,
+            answerable: true,
+        }],
+    }];
+    agent
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
@@ -484,7 +559,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
-    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, polish: false, accent: None });
+    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, lang: smooth_core::config::Lang::En, accent: None });
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();

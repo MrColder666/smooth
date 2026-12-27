@@ -34,6 +34,7 @@ const HELP: &str = "smooth [option]
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
+  --boot-waiter started by Windows at boot; waits for a sign-in, then starts Smooth
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -54,7 +55,7 @@ fn main() {
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    smooth_core::i18n::set_polish(util::system_look().polish);
+    smooth_core::i18n::set_language(util::system_look().lang);
     match first {
         "" | "--try" => run(first == "--try"),
         "--render" => {
@@ -77,6 +78,7 @@ fn main() {
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
         "--claude-statusline" => install::claude_line(),
+        "--boot-waiter" => install::boot_waiter(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),
         other => {
@@ -87,6 +89,9 @@ fn main() {
 }
 
 fn run(trial: bool) {
+    if !trial && std::env::var_os("SMOOTH_TEST").is_none() && install::elevated_from_task() {
+        return;
+    }
     let since = Instant::now();
     while !guard::alone() {
         // The other copy may be about to end. Then this one takes its place.

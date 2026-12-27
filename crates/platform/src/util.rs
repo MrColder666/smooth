@@ -142,7 +142,7 @@ pub struct SystemLook {
     pub transparency: bool,
     pub animations: bool,
     pub h24: bool,
-    pub polish: bool,
+    pub lang: smooth_core::config::Lang,
     /// The accent colour of Windows as `0xrrggbb`. Programs with moving wallpapers can keep it in step with the picture.
     pub accent: Option<u32>,
 }
@@ -151,15 +151,24 @@ pub fn system_look() -> SystemLook {
     unsafe {
         let mut anim = BOOL(1);
         let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut anim as *mut _ as _), Default::default());
-        let mut lang = [0u16; 85];
-        windows::Win32::Globalization::GetUserDefaultLocaleName(&mut lang);
+        let mut locale_buf = [0u16; 85];
+        windows::Win32::Globalization::GetUserDefaultLocaleName(&mut locale_buf);
+        let locale = text(&locale_buf);
+        let ui = windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff;
+        let lang = if ui == 0x15 || locale.starts_with("pl") {
+            smooth_core::config::Lang::Pl
+        } else if ui == 0x04 || locale.starts_with("zh") {
+            smooth_core::config::Lang::Zh
+        } else {
+            smooth_core::config::Lang::En
+        };
         let h24 = reg_text(HKEY_CURRENT_USER, r"Control Panel\International", "sShortTime").is_none_or(|f| f.contains('H'));
         SystemLook {
             dark: reg_u32(HKEY_CURRENT_USER, P, "SystemUsesLightTheme") != Some(1),
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
-            polish: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x15 || text(&lang).starts_with("pl"),
+            lang,
             // Kept as 0xaabbggrr.
             accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
         }
@@ -234,6 +243,54 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
         r.0 as isize > 32
     }
 }
+/// Split a line the way the Run box reads it: a quoted or bare program with
+/// arguments, or a whole path, link or shell address.
+fn split_run_line(line: &str) -> (String, String) {
+    if let Some(rest) = line.strip_prefix('"') {
+        if let Some(i) = rest.find('"') {
+            return (rest[..i].to_string(), rest[i + 1..].trim().to_string());
+        }
+        return (rest.to_string(), String::new());
+    }
+    if std::path::Path::new(line).exists() || line.contains("://") || line.starts_with("shell:") || line.starts_with("ms-settings:") {
+        return (line.to_string(), String::new());
+    }
+    match line.find(char::is_whitespace) {
+        Some(i) => (line[..i].to_string(), line[i..].trim().to_string()),
+        None => (line.to_string(), String::new()),
+    }
+}
+/// Win+R: run what the user typed, as the Windows Run box would.
+pub fn run_line(line: &str) -> bool {
+    let line = line.trim();
+    if line.is_empty() {
+        return false;
+    }
+    let (target, args) = split_run_line(line);
+    run(&target, &args, false)
+}
+
+/// The Shell.Application object, used for the actions Explorer owns.
+fn shell_application() -> Option<IShellDispatch> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        CoCreateInstance(&GUID::from_u128(0x13709620_c279_11ce_a49e_444553540000), None, CLSCTX_ALL).ok()
+    }
+}
+/// Win+D: show the desktop, or bring the windows back when it is already shown.
+pub fn toggle_desktop() -> bool {
+    let Some(shell) = shell_application() else { return false };
+    let Ok(four) = shell.cast::<IShellDispatch4>() else { return false };
+    unsafe { four.ToggleDesktop().is_ok() }
+}
+/// Win+M: minimise all windows.
+pub fn minimize_all() -> bool {
+    shell_application().is_some_and(|shell| unsafe { shell.MinimizeAll().is_ok() })
+}
+/// Win+Shift+M: bring back the windows minimised by Win+M.
+pub fn undo_minimize_all() -> bool {
+    shell_application().is_some_and(|shell| unsafe { shell.UndoMinimizeALL().is_ok() })
+}
 /// Open a file with the program that changes such files.
 pub fn edit(path: &str) -> bool {
     unsafe { ShellExecuteW(None, w!("edit"), &HSTRING::from(path), None, None, SW_SHOWNORMAL).0 as isize > 32 }
@@ -272,10 +329,80 @@ pub fn process_path(pid: u32) -> Option<String> {
 }
 /// SHA-256 in small hexadecimal letters; empty if Windows cannot say.
 pub fn sha256(b: &[u8]) -> String {
+    sha256_raw(b).map(|sum| sum.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default()
+}
+/// The same digest as bytes, for HMAC and signed local requests.
+pub fn sha256_raw(b: &[u8]) -> Option<[u8; 32]> {
     use windows::Win32::Security::Cryptography::*;
     let mut sum = [0u8; 32];
     let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
-    sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
+    ok.then_some(sum)
+}
+/// HMAC-SHA-256, as used to sign DeepSeek Harness' loopback cookies.
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> Option<[u8; 32]> {
+    let mut k = [0u8; 64];
+    if key.len() > k.len() {
+        k[..32].copy_from_slice(&sha256_raw(key)?);
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Vec::with_capacity(64 + data.len());
+    inner.extend(k.iter().map(|b| b ^ 0x36));
+    inner.extend_from_slice(data);
+    let digest = sha256_raw(&inner)?;
+    let mut outer = Vec::with_capacity(96);
+    outer.extend(k.iter().map(|b| b ^ 0x5c));
+    outer.extend_from_slice(&digest);
+    sha256_raw(&outer)
+}
+
+const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+/// Unpadded base64url, the form the Harness uses in cookies and nonces.
+pub fn base64url(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = ((chunk[0] as u32) << 16) | ((chunk.get(1).copied().unwrap_or(0) as u32) << 8) | chunk.get(2).copied().unwrap_or(0) as u32;
+        out.push(B64URL[(n >> 18 & 63) as usize] as char);
+        out.push(B64URL[(n >> 12 & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64URL[(n >> 6 & 63) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(B64URL[(n & 63) as usize] as char);
+        }
+    }
+    out
+}
+pub fn base64url_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for b in text.bytes() {
+        if b == b'=' {
+            break;
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+/// Cryptographically random bytes from Windows, for nonces and RPC ids.
+pub fn random_bytes(n: usize) -> Option<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::*;
+    let mut out = vec![0u8; n];
+    unsafe { BCryptGenRandom(None, &mut out, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok().then_some(out)
 }
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -365,5 +492,23 @@ mod tests {
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            super::hmac_sha256(&[0x0b; 20], b"Hi There").unwrap().iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        );
+        for (raw, encoded) in [(&b"hello"[..], "aGVsbG8"), (&b"f"[..], "Zg"), (&[0u8, 1, 2, 250, 251, 252, 253][..], "AAEC-vv8_Q")] {
+            assert_eq!(super::base64url(raw), encoded);
+            assert_eq!(super::base64url_decode(encoded).unwrap(), raw);
+        }
+        assert_eq!(super::random_bytes(16).unwrap().len(), 16);
+    }
+
+    #[test]
+    fn run_lines_split_like_the_run_box() {
+        assert_eq!(super::split_run_line("notepad C:\\a b.txt"), ("notepad".into(), "C:\\a b.txt".into()));
+        assert_eq!(super::split_run_line("\"C:\\Program Files\\x.exe\" /x"), ("C:\\Program Files\\x.exe".into(), "/x".into()));
+        assert_eq!(super::split_run_line("https://example.com/a"), ("https://example.com/a".into(), String::new()));
+        assert_eq!(super::split_run_line("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}"), ("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}".into(), String::new()));
+        assert_eq!(super::split_run_line("cmd.exe /c dir"), ("cmd.exe".into(), "/c dir".into()));
     }
 }
