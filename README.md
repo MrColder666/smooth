@@ -3,7 +3,7 @@
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 <p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
-> **简体中文本地分支（v0.6.3 · 已合并上游 v0.6.0）**
+> **简体中文本地分支（v0.6.4 · 已合并上游 v0.6.0）**
 >
 > - 已合并上游 **v0.6.0** 的全部功能与修复：16 种语言、显示桌面按钮、游戏内 Win/Alt+Tab、Win+N、Ctrl+Win+V、Ctrl+Esc、Claude 应用额度来源、剪贴板清空与行操作、最小化窗口预览、下载校验等。
 > - 在上游 16 种语言基础上保留完整中文界面：本地新增文案已补齐简体中文、繁体中文和波兰语，其余语言对本地文案回退英文；设置 → 通用 → 语言可选“简体中文/繁體中文”，自动模式跟随 Windows 语言。
@@ -23,7 +23,7 @@
 > - v0.5.8：修复等待器把自身 `smooth.exe --boot-waiter` 误判为 Smooth 已运行而不启动界面的问题。
 > - v0.5.11：顶栏 DSH 状态胶囊与 AI 总览卡片显示 DSH 时间线插件当前活动任务树的加权分段进度条、百分比与标题；修复接管任务栏时 `Win+Ctrl+←/→` 与 `Win+Ctrl+D` 虚拟桌面快捷键失效（Smooth 在独立单线程 COM 线程中直接调用 Windows 11 虚拟桌面接口完成切换/新建）。
 > - 本分支关闭上游更新检查（`[general] updates = false`），避免被官方英文版覆盖。
-> - 源码：`D:\AI\Deepseek Harness\smooth-zh`（基于上游 v0.6.0 合并本地自定义，版本 v0.6.3；合并前状态见分支 `local-v0.5.11`）。
+> - 源码：`D:\AI\Deepseek Harness\smooth-zh`（基于上游 v0.6.0 合并本地自定义，版本 v0.6.4；合并前状态见分支 `local-v0.5.11`）。
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 

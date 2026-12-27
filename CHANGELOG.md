@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.4 — Win+X 的 PowerShell 开在新终端里
+
+### Changed
+
+- Win+X 菜单里的“Windows PowerShell”和“Windows PowerShell (管理员)”现在打开的是 Windows Terminal（带标签页的那个），不再是蓝色的旧版控制台窗口。
+- 没装 Windows Terminal 的电脑上，这两项仍然打开原来的控制台，不会变成打不开。
+- 菜单上的文字没有变，16 种语言的文件未改动。
+
 ## 0.6.3 — AI 用量支持 WorkBuddy
 
 ### New

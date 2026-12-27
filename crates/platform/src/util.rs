@@ -253,6 +253,18 @@ pub fn run(target: &str, args: &str, admin: bool) -> bool {
         r.0 as isize > 32
     }
 }
+/// The program a shell opens in: Windows Terminal where it is installed, the console of Windows
+/// itself where it is not. Nothing is started here, only where the alias is put down is looked at.
+pub fn terminal() -> &'static str {
+    terminal_at(std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\WindowsApps\wt.exe")))
+}
+fn terminal_at(alias: Option<PathBuf>) -> &'static str {
+    if alias.is_some_and(|p| p.exists()) {
+        "wt.exe"
+    } else {
+        "powershell.exe"
+    }
+}
 /// Split a line the way the Run box reads it: a quoted or bare program with
 /// arguments, or a whole path, link or shell address.
 fn split_run_line(line: &str) -> (String, String) {
@@ -532,5 +544,16 @@ mod tests {
         assert_eq!(super::split_run_line("https://example.com/a"), ("https://example.com/a".into(), String::new()));
         assert_eq!(super::split_run_line("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}"), ("shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}".into(), String::new()));
         assert_eq!(super::split_run_line("cmd.exe /c dir"), ("cmd.exe".into(), "/c dir".into()));
+    }
+
+    #[test]
+    fn a_shell_opens_in_windows_terminal_where_it_is_installed() {
+        // This file is there, so it stands for the alias; a path that is not there stands for a PC without it.
+        let here = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/util.rs");
+        assert_eq!(super::terminal_at(Some(here)), "wt.exe");
+        assert_eq!(super::terminal_at(Some(std::path::PathBuf::from(r"C:\no\such\place\wt.exe"))), "powershell.exe");
+        assert_eq!(super::terminal_at(None), "powershell.exe");
+        // What this PC really has, either way a name that exists.
+        assert!(["wt.exe", "powershell.exe"].contains(&super::terminal()));
     }
 }
