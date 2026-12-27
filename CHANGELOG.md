@@ -3,6 +3,20 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.2 — AI 栏支持 WorkBuddy
+
+### New
+
+- AI 栏与 AI 总览现在认识 WorkBuddy：正在运行的会话会出现在中央胶囊和 AI 总览里，显示标题、所在项目、轮次、步数和还没返回的工具调用。
+- WorkBuddy 问的问题（`AskUserQuestion`）在它还没作答时会显示在卡片上，题干和选项都能看到；点“打开”回到 WorkBuddy 里那个会话作答。
+- 设置 → 通知里的可用性检测和说明已包含 WorkBuddy。
+
+### Changed
+
+- WorkBuddy 的状态只从它自己的记录里读：`workbuddy.db` 只读打开并带忙等待，`projects/*/<会话>.jsonl` 转录逐行解析并跳过看不懂的行。没有任何写入，也不经过它的界面以外的东西。
+- `prewarm` 进程、已删除的会话、后台自动化任务和超过三天的旧会话不会出现在栏里；状态说在工作、但已经没有进程且 15 分钟没更新的会话也不会一直显示为“工作中”。
+- 新增文案已补进全部 16 种语言。
+
 ## 0.6.1 — 上游 0.6.0 合并版
 
 ### New

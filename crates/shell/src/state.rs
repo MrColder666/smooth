@@ -659,6 +659,7 @@ impl State {
             Source::T3 => a.name.starts_with("T3 Code"),
             Source::Dsh => a.name.contains("DeepSeek Harness"),
             Source::Minimax => a.name.starts_with("MiniMax"),
+            Source::WorkBuddy => a.name.starts_with("WorkBuddy"),
         })
     }
     /// The agents that wait for the user, or else those at work, if that is of interest.

@@ -410,6 +410,7 @@ pub fn agents(link: &Link) {
         }
         all.extend(os::agents::dsh_agents());
         all.extend(os::agents::minimax_agents());
+        all.extend(os::agents::workbuddy_agents());
         link.send(Msg::Agents(Some(all)));
     });
 }

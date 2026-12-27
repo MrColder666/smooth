@@ -319,13 +319,13 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
             l.section(tr("Agents"));
-            let known = st.found.t3.is_some() || smooth_platform::agents::has_dsh() || smooth_platform::agents::has_minimax();
+            let known = st.found.t3.is_some() || smooth_platform::agents::has_dsh() || smooth_platform::agents::has_minimax() || smooth_platform::agents::has_workbuddy();
             l.pick(
                 tr("Agents"),
                 if known { tr("The pill tells, a click opens the thread") } else { tr("No coding agents found on this computer") },
                 picks!(cfg.alerts.agents, alerts.agents; tr("Off") => Agents::Off, tr("When needed") => Agents::Needed, tr("Also when done") => Agents::All),
             );
-            l.note(tr("Works with T3 Code, DeepSeek Harness and MiniMax Code"));
+            l.note(tr("Works with T3 Code, DeepSeek Harness, MiniMax Code and WorkBuddy"));
             l.section(tr("From other programs"));
             for id in &cfg.alerts.muted {
                 let k = id.clone();

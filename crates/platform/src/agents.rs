@@ -1,5 +1,5 @@
-//! The threads of T3 Code, DeepSeek Harness and MiniMax Code, from what they keep on this computer.
-//! Nothing is written there.
+//! The threads of T3 Code, DeepSeek Harness, MiniMax Code and WorkBuddy, from what they keep on this
+//! computer. Nothing is written there.
 use crate::sqlite::Db;
 use smooth_core::agents::{
     measure_timeline, Agent, Ask, OptionItem, Phase, Progress, Question, Row, Source, Timeline, TimelineTask,
@@ -7,6 +7,7 @@ use smooth_core::agents::{
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -396,6 +397,218 @@ pub fn minimax_agents() -> Vec<Agent> {
     agents
 }
 
+// ---------------------------------------------------------------- WorkBuddy
+
+/// The folder where WorkBuddy keeps its sessions. Only ever read.
+pub fn workbuddy_root() -> Option<PathBuf> {
+    let base = std::env::var_os("WORKBUDDY_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".workbuddy")))?;
+    base.join("workbuddy.db").is_file().then_some(base)
+}
+pub fn has_workbuddy() -> bool {
+    workbuddy_root().is_some()
+}
+
+/// Conversations that moved in the last three days. A deleted one carries a time, or `-1` when
+/// it only ever lived in the cloud; an automation is not somebody the user is waiting on.
+const WB_SESSIONS: &CStr = c"
+SELECT s.id, COALESCE(s.custom_title,''), COALESCE(s.title,''), COALESCE(s.cwd,''), COALESCE(s.status,''),
+       COALESCE(s.updated_at,0)
+FROM sessions s
+WHERE COALESCE(s.deleted_at,0) <= 0
+  AND COALESCE(s.is_background_automation,0) = 0
+  AND COALESCE(s.released_from_automation_id,'') = ''
+  AND COALESCE(s.updated_at,0) > (CAST(strftime('%s','now') AS INTEGER) * 1000 - 259200000)
+ORDER BY COALESCE(s.updated_at,0) DESC LIMIT 60";
+
+/// The sessions a running WorkBuddy process works on. A `prewarm` process is not one of them.
+fn workbuddy_live(root: &Path) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let Ok(entries) = std::fs::read_dir(root.join("sessions")) else { return out };
+    for e in entries.flatten() {
+        let path = e.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        if v["kind"].as_str() == Some("prewarm") {
+            continue;
+        }
+        if let Some(id) = v["sessionId"].as_str().filter(|s| !s.is_empty()) {
+            out.insert(id.to_string());
+        }
+    }
+    out
+}
+
+/// Where the transcript of a session is, by its id. The folder name is the working directory
+/// written in a way of its own, so the file is looked for instead of the folder guessed.
+fn workbuddy_transcripts(root: &Path) -> HashMap<String, PathBuf> {
+    let mut out = HashMap::new();
+    let Ok(dirs) = std::fs::read_dir(root.join("projects")) else { return out };
+    for d in dirs.flatten() {
+        let Ok(files) = std::fs::read_dir(d.path()) else { continue };
+        for f in files.flatten() {
+            let path = f.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+                continue;
+            }
+            if let Some(id) = path.file_stem().and_then(|s| s.to_str()) {
+                out.insert(id.to_string(), path.clone());
+            }
+        }
+    }
+    out
+}
+
+/// One question WorkBuddy asked and is still waiting for. It is shown as it is, and answered
+/// in WorkBuddy itself: nothing here writes to its database or its transcript.
+fn wb_ask(call: &str, arguments: &str) -> Option<Ask> {
+    let v = serde_json::from_str::<serde_json::Value>(arguments).ok()?;
+    let mut questions = vec![];
+    for (i, q) in v["questions"].as_array()?.iter().enumerate() {
+        let text = q["question"].as_str().unwrap_or("").trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let options = q["options"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|o| {
+                        let label = o["label"].as_str()?.trim().to_string();
+                        (!label.is_empty()).then(|| OptionItem { label, description: o["description"].as_str().unwrap_or("").trim().to_string() })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        questions.push(Question {
+            id: format!("{i}"),
+            header: q["header"].as_str().unwrap_or("").trim().into(),
+            text,
+            detail: String::new(),
+            options,
+            multi: q["multiSelect"].as_bool().unwrap_or(false),
+            answerable: false,
+        });
+    }
+    (!questions.is_empty()).then(|| Ask { call: call.into(), title: String::new(), questions })
+}
+
+/// What a transcript says about a conversation: the questions still open, and how far it got.
+/// An unknown line is skipped; a file that cannot be read leaves everything at zero.
+struct WbScan {
+    asks: Vec<Ask>,
+    turns: u32,
+    steps: u32,
+    step: u32,
+    pending: u32,
+}
+
+fn workbuddy_scan(path: &Path) -> Option<WbScan> {
+    let mut reader = BufReader::new(File::open(path).ok()?);
+    let mut line = String::new();
+    // What was asked for and has not come back yet, in the order it was asked for.
+    let mut open: HashMap<String, (String, String)> = HashMap::new();
+    let mut order: Vec<String> = vec![];
+    let (mut turns, mut steps, mut step) = (0u32, 0u32, 0u32);
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
+        // Most lines are of no interest here, and a transcript can be long.
+        if !line.contains("\"function_call") && !line.contains("\"message\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        match v["type"].as_str() {
+            Some("function_call") => {
+                let id = v["callId"].as_str().unwrap_or("").to_string();
+                if id.is_empty() {
+                    continue;
+                }
+                steps += 1;
+                step += 1;
+                open.insert(id.clone(), (v["name"].as_str().unwrap_or("").to_string(), v["arguments"].as_str().unwrap_or("").to_string()));
+                order.push(id);
+            }
+            Some("function_call_result") => {
+                if let Some(id) = v["callId"].as_str() {
+                    open.remove(id);
+                }
+            }
+            Some("message") => {
+                if v["role"].as_str() == Some("user") {
+                    turns += 1;
+                    step = 0;
+                }
+            }
+            _ => {}
+        }
+    }
+    let asks = order
+        .iter()
+        .filter_map(|id| {
+            let (name, arguments) = open.get(id)?;
+            (name == "AskUserQuestion").then_some((id, arguments))
+        })
+        .filter_map(|(id, arguments)| wb_ask(id, arguments))
+        .collect::<Vec<_>>();
+    Some(WbScan { asks, turns, steps, step, pending: open.len() as u32 })
+}
+
+/// What a conversation is doing. `None` when it says it is at work but nothing is behind it
+/// any more: a session left that way would otherwise stay at work for good.
+fn wb_phase(status: &str, running: bool, fresh: bool, asks: usize) -> Option<Phase> {
+    if asks > 0 {
+        return (running || fresh).then_some(Phase::Question);
+    }
+    match status {
+        "working" | "running" | "streaming" | "processing" | "pending" | "waiting" => (running || fresh).then_some(Phase::Working),
+        "completed" | "done" | "success" => Some(Phase::Done),
+        "failed" | "error" => Some(Phase::Failed),
+        _ => Some(Phase::Idle),
+    }
+}
+
+/// One agent per recent WorkBuddy conversation. A question that is still open waits for the
+/// user, a conversation its own process is working on is at work, and one that says it is
+/// working without a process behind it only counts while it is fresh.
+pub fn workbuddy_agents() -> Vec<Agent> {
+    let Some(root) = workbuddy_root() else { return vec![] };
+    let Some(db) = Db::open(&root.join("workbuddy.db")) else { return vec![] };
+    let Some(rows) = db.rows(WB_SESSIONS, 0) else { return vec![] };
+    let live = workbuddy_live(&root);
+    let transcripts = workbuddy_transcripts(&root);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let mut out = vec![];
+    for r in rows {
+        let Ok([id, custom, title, cwd, status, updated]) = <[String; 6]>::try_from(r) else { continue };
+        if id.is_empty() {
+            continue;
+        }
+        let scan = transcripts.get(&id).and_then(|p| workbuddy_scan(p));
+        let asks = scan.as_ref().map(|s| s.asks.clone()).unwrap_or_default();
+        let running = live.contains(&id);
+        let fresh = updated.parse::<i64>().is_ok_and(|t| now - t < 15 * 60_000);
+        let Some(phase) = wb_phase(&status, running, fresh, asks.len()) else { continue };
+        let title = [custom.trim(), title.trim()].into_iter().find(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| id.chars().take(8).collect());
+        let project = Path::new(cwd.trim()).file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let turns = scan.as_ref().map(|s| s.turns).unwrap_or(0);
+        let mut agent = Agent::new(Source::WorkBuddy, &id, &title, &project, &turns.to_string(), phase);
+        agent.asks = asks;
+        if let Some(s) = &scan {
+            agent.progress = Progress { turns: s.turns, turn: s.turns, steps: s.steps, step: s.step, pending: s.pending };
+        }
+        out.push(agent);
+        if out.len() == 24 {
+            break;
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------- all sources
 
 fn mix(h: u64, v: u64) -> u64 {
@@ -447,11 +660,55 @@ pub fn all_stamp() -> Option<u64> {
             h = mix(h, mtime_ns(&meta).unwrap_or(0));
         }
     }
+    if let Some(root) = workbuddy_root() {
+        let db = root.join("workbuddy.db");
+        for path in [db.clone(), PathBuf::from(format!("{}-wal", db.to_string_lossy()))] {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                any = true;
+                h = mix(h, meta.len());
+                h = mix(h, mtime_ns(&meta).unwrap_or(0));
+            }
+        }
+        // The questions and the steps are in the transcripts, and what runs is in the session files.
+        for dir in ["projects", "sessions"] {
+            let (mut count, mut sum, mut max) = (0u64, 0u64, 0u64);
+            let mut note = |meta: &std::fs::Metadata| {
+                if let Some(m) = mtime_ns(meta) {
+                    count += 1;
+                    sum = sum.wrapping_add(meta.len());
+                    max = max.max(m);
+                }
+            };
+            if let Ok(entries) = std::fs::read_dir(root.join(dir)) {
+                for e in entries.flatten() {
+                    let path = e.path();
+                    if path.is_dir() {
+                        if let Ok(files) = std::fs::read_dir(&path) {
+                            for f in files.flatten() {
+                                if let Ok(meta) = f.metadata() {
+                                    note(&meta);
+                                }
+                            }
+                        }
+                    } else if let Ok(meta) = e.metadata() {
+                        note(&meta);
+                    }
+                }
+            }
+            if count > 0 {
+                any = true;
+                h = mix(h, count);
+                h = mix(h, sum);
+                h = mix(h, max);
+            }
+        }
+    }
     any.then_some(h)
 }
 
 /// Where a click on an agent goes. T3 Code opens the exact thread; DeepSeek Harness
-/// and MiniMax Code bring their window to the front.
+/// and MiniMax Code bring their window to the front; WorkBuddy opens the conversation
+/// through the address its own notifications use.
 pub fn open_link(id: &str) -> Option<String> {
     if let Some(thread) = id.strip_prefix(Source::T3.prefix()) {
         return root().and_then(|r| link(&r, thread));
@@ -461,6 +718,9 @@ pub fn open_link(id: &str) -> Option<String> {
     }
     if id.starts_with(Source::Minimax.prefix()) {
         return Some("minimax-cn://open".into());
+    }
+    if let Some(session) = id.strip_prefix(Source::WorkBuddy.prefix()).filter(|s| !s.is_empty()) {
+        return Some(format!("workbuddy://chat/{}", smooth_core::search::encode(session)));
     }
     None
 }
@@ -568,4 +828,76 @@ pub fn dsh_answer(agent_id: &str, call_id: &str, answer: &serde_json::Value) -> 
         }
     }
     Err(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_question_of_workbuddy_is_shown_but_not_answered_here() {
+        let raw = r#"{"questions":[{"question":"Which one?","header":"Pick","multiSelect":true,"options":[{"label":"A","description":"first"},{"label":"  ","description":"blank"},{"label":"B"}]}]}"#;
+        let ask = wb_ask("call-1", raw).unwrap();
+        assert_eq!((ask.call.as_str(), ask.questions.len()), ("call-1", 1));
+        let q = &ask.questions[0];
+        assert_eq!((q.header.as_str(), q.text.as_str(), q.multi, q.answerable), ("Pick", "Which one?", true, false));
+        assert_eq!(q.options.iter().map(|o| (o.label.as_str(), o.description.as_str())).collect::<Vec<_>>(), [("A", "first"), ("B", "")]);
+        assert!(wb_ask("call-2", r#"{"questions":[]}"#).is_none());
+        assert!(wb_ask("call-3", r#"{"questions":[{"header":"No question"}]}"#).is_none());
+        assert!(wb_ask("call-4", "not json").is_none());
+    }
+
+    #[test]
+    fn work_is_only_work_while_something_is_behind_it() {
+        assert_eq!(wb_phase("working", true, false, 0), Some(Phase::Working));
+        assert_eq!(wb_phase("working", false, true, 0), Some(Phase::Working));
+        assert_eq!(wb_phase("running", true, false, 0), Some(Phase::Working));
+        assert_eq!(wb_phase("working", false, false, 0), None, "nothing is behind it any more");
+        assert_eq!(wb_phase("working", false, false, 1), None);
+        assert_eq!(wb_phase("working", true, false, 2), Some(Phase::Question));
+        assert_eq!(wb_phase("working", false, true, 1), Some(Phase::Question));
+        assert_eq!(wb_phase("completed", false, false, 0), Some(Phase::Done));
+        assert_eq!(wb_phase("failed", false, false, 0), Some(Phase::Failed));
+        assert_eq!(wb_phase("active", false, false, 0), Some(Phase::Idle));
+        assert_eq!(wb_phase("something else", false, false, 0), Some(Phase::Idle));
+    }
+
+    #[test]
+    fn an_open_question_is_one_without_its_answer() {
+        let dir = std::env::temp_dir().join(format!("smooth-wb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.jsonl");
+        let line = |v: serde_json::Value| format!("{v}\n");
+        let text: String = [
+            line(serde_json::json!({"type": "message", "role": "user", "content": []})),
+            line(serde_json::json!({"type": "function_call", "name": "Bash", "callId": "a", "arguments": "{}"})),
+            line(serde_json::json!({"type": "function_call_result", "name": "Bash", "callId": "a", "status": "completed"})),
+            line(serde_json::json!({"type": "function_call", "name": "AskUserQuestion", "callId": "b", "arguments": "{\"questions\":[{\"question\":\"Go on?\",\"options\":[{\"label\":\"Yes\"}]}]}"})),
+            line(serde_json::json!({"type": "function_call", "name": "AskUserQuestion", "callId": "c", "arguments": "{\"questions\":[{\"question\":\"And?\",\"options\":[{\"label\":\"No\"}]}]}"})),
+            line(serde_json::json!({"type": "function_call_result", "name": "AskUserQuestion", "callId": "c", "status": "completed"})),
+            "this line is not json at all\n".to_string(),
+            line(serde_json::json!({"type": "reasoning", "providerData": {"messageId": "x", "stepSeq": 7}})),
+            line(serde_json::json!({"type": "message", "role": "assistant", "content": []})),
+            line(serde_json::json!({"type": "function_call", "name": "Read", "callId": "d", "arguments": "{}"})),
+        ]
+        .concat();
+        std::fs::write(&path, text).unwrap();
+        let scan = workbuddy_scan(&path).unwrap();
+        // One question asked by the user, four calls, two of them still without an answer.
+        assert_eq!((scan.turns, scan.steps, scan.step, scan.pending), (1, 4, 4, 2));
+        assert_eq!(scan.asks.len(), 1);
+        assert_eq!(scan.asks[0].call, "b");
+        assert_eq!(scan.asks[0].questions[0].text, "Go on?");
+        assert!(workbuddy_scan(&dir.join("no-such.jsonl")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_click_opens_the_conversation_of_workbuddy() {
+        assert_eq!(open_link("workbuddy:23f9788d-c281-4e45-83d2-92584ddaae0f").as_deref(), Some("workbuddy://chat/23f9788d-c281-4e45-83d2-92584ddaae0f"));
+        assert_eq!(open_link("workbuddy:a b").as_deref(), Some("workbuddy://chat/a%20b"));
+        assert!(open_link("workbuddy:").is_none());
+        assert_eq!(open_link("dsh:session-1").as_deref(), Some("dsh://open"));
+        assert_eq!(open_link("minimax:1").as_deref(), Some("minimax-cn://open"));
+    }
 }

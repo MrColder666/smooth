@@ -3,13 +3,15 @@
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
 <p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
-> **简体中文本地分支（v0.6.1 · 已合并上游 v0.6.0）**
+> **简体中文本地分支（v0.6.2 · 已合并上游 v0.6.0）**
 >
 > - 已合并上游 **v0.6.0** 的全部功能与修复：16 种语言、显示桌面按钮、游戏内 Win/Alt+Tab、Win+N、Ctrl+Win+V、Ctrl+Esc、Claude 应用额度来源、剪贴板清空与行操作、最小化窗口预览、下载校验等。
 > - 在上游 16 种语言基础上保留完整中文界面：本地新增文案已补齐简体中文、繁体中文和波兰语，其余语言对本地文案回退英文；设置 → 通用 → 语言可选“简体中文/繁體中文”，自动模式跟随 Windows 语言。
-> - 通知页 Agents 支持 **T3 Code / DeepSeek Harness / MiniMax Code**；点击通知会聚焦对应应用。
-> - **AI 栏**：有 AI 工作时，中央问候胶囊显示它的状态；点击打开 **AI 总览**，显示 DeepSeek Harness 与 MiniMax Code 的任务、轮次/步数和待答问题。DSH 的 `continued` 单问题可直接点选项或输入文字提交（通过 Harness 自己的本地 API）；其余问题与 MiniMax 问卷显示题干和选项，并一键打开原应用作答。
->   MiniMax Code 目前没有外部可调用的回答接口，因此它的问卷在 Smooth 中展示并可跳转作答；未尝试写它的数据库或绕过界面。
+> - 通知页 Agents 支持 **T3 Code / DeepSeek Harness / MiniMax Code / WorkBuddy**；点击通知会聚焦对应应用。
+> - **AI 栏**：有 AI 工作时，中央问候胶囊显示它的状态；点击打开 **AI 总览**，显示 DeepSeek Harness、MiniMax Code 与 WorkBuddy 的任务、轮次/步数和待答问题。DSH 的 `continued` 单问题可直接点选项或输入文字提交（通过 Harness 自己的本地 API）；其余问题与 MiniMax、WorkBuddy 问卷显示题干和选项，并一键打开原应用作答。
+>   MiniMax Code 与 WorkBuddy 目前没有外部可调用的回答接口，因此它们的问卷在 Smooth 中展示并可跳转作答；未尝试写它们的数据库或绕过界面。
+> - v0.6.2：**AI 栏与 AI 总览支持 WorkBuddy**。只读 `~/.workbuddy/workbuddy.db`（只读打开并带忙等待，绝不写入）与 `projects/*/<会话>.jsonl` 转录，显示会话标题、所在项目、轮次/步数与尚未返回的工具调用；转录里还没作答的 `AskUserQuestion` 会作为待处理问题显示在卡片上。点击卡片上的“打开”走 WorkBuddy 自己的 `workbuddy://chat/<会话 id>` 地址定位到该会话。`prewarm` 进程、已删除会话、后台自动化任务和超过三天的旧会话都不会出现在栏里；声明在工作但已无进程、且超过 15 分钟没有更新的会话也不会被当成“工作中”。新增文案已补进全部 16 种语言。
+> - v0.6.3：**AI 用量（AI 额度面板）支持 WorkBuddy**。只读 `~/.workbuddy/workbuddy.db` 的 `session_usage` 与 `sessions` 两张表（只读打开、绝不写入），把最近一周每个会话的上下文窗口占用做成一条条进度条，条名就是会话标题。设置 → AI 额度里可单独开关，也可以把它放到栏上或隐藏。WorkBuddy 的套餐总额与积分余额在它的登录态后面，本机没有留下，因此不做猜测、也不读取它的登录信息。
 > - **电源模式 → 最安静**：最佳能效 + 处理器上限 35% / 下限 5%，离开时恢复原设置。风扇转速由联想固件/EC 控制，Smooth 只通过低发热策略间接压低风扇，不直接写风扇。
 > - **Win+X** 打开 Smooth 玻璃风格的系统快捷菜单（本机原生 Win+X 的全部 17 项 + “关机或注销”子菜单），从栏中央的胶囊向上展开，再按一次 Win+X 收起。
 > - v0.5.4：**Win+R** 打开 Smooth 运行面板（Win+X 的“运行”同步改用它）；**Win+N** 打开主面板通知页；**Win+W** 打开主面板；
@@ -21,7 +23,7 @@
 > - v0.5.8：修复等待器把自身 `smooth.exe --boot-waiter` 误判为 Smooth 已运行而不启动界面的问题。
 > - v0.5.11：顶栏 DSH 状态胶囊与 AI 总览卡片显示 DSH 时间线插件当前活动任务树的加权分段进度条、百分比与标题；修复接管任务栏时 `Win+Ctrl+←/→` 与 `Win+Ctrl+D` 虚拟桌面快捷键失效（Smooth 在独立单线程 COM 线程中直接调用 Windows 11 虚拟桌面接口完成切换/新建）。
 > - 本分支关闭上游更新检查（`[general] updates = false`），避免被官方英文版覆盖。
-> - 源码：`D:\AI\Deepseek Harness\smooth-zh`（基于上游 v0.6.0 合并本地自定义，版本 v0.6.1；合并前状态见分支 `local-v0.5.11`）。
+> - 源码：`D:\AI\Deepseek Harness\smooth-zh`（基于上游 v0.6.0 合并本地自定义，版本 v0.6.2；合并前状态见分支 `local-v0.5.11`）。
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 

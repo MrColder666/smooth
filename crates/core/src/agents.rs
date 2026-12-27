@@ -1,4 +1,4 @@
-//! What the agents of T3 Code, DeepSeek Harness and MiniMax Code are doing,
+//! What the agents of T3 Code, DeepSeek Harness, MiniMax Code and WorkBuddy are doing,
 //! worked out from their own records.
 use crate::config::Agents;
 use serde_json::Value;
@@ -197,6 +197,7 @@ pub enum Source {
     T3,
     Dsh,
     Minimax,
+    WorkBuddy,
 }
 impl Source {
     /// The name of the program, as Windows lists it.
@@ -205,6 +206,7 @@ impl Source {
             Source::T3 => "T3 Code",
             Source::Dsh => "DeepSeek Harness",
             Source::Minimax => "MiniMax Code",
+            Source::WorkBuddy => "WorkBuddy",
         }
     }
     /// The prefix that keeps ids of different programs apart.
@@ -213,6 +215,7 @@ impl Source {
             Source::T3 => "t3:",
             Source::Dsh => "dsh:",
             Source::Minimax => "minimax:",
+            Source::WorkBuddy => "workbuddy:",
         }
     }
 }

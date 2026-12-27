@@ -142,6 +142,8 @@ fn timeline_row(ui: &mut Ui, r: &mut smooth_core::Rect, t: &Timeline) {
 fn why_not(a: &Agent, ask: &Ask, q: &Question) -> &'static str {
     if a.source == Source::Minimax {
         tr("MiniMax Code doesn't offer an external answer API")
+    } else if a.source == Source::WorkBuddy {
+        tr("WorkBuddy doesn't offer an external answer API")
     } else if a.source == Source::Dsh && q.multi {
         tr("Multiple choice: answer in the app")
     } else if a.source == Source::Dsh && ask.questions.len() > 1 {

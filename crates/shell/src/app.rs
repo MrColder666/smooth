@@ -1881,7 +1881,7 @@ impl App {
             return;
         }
         // The agents of a coding program are told about by `agents`, which knows the thread.
-        let agent_app = [Source::T3, Source::Dsh, Source::Minimax].iter().any(|s| self.st.agent_app(*s).is_some_and(|a| a.id == self.st.sender(&n)));
+        let agent_app = [Source::T3, Source::Dsh, Source::Minimax, Source::WorkBuddy].iter().any(|s| self.st.agent_app(*s).is_some_and(|a| a.id == self.st.sender(&n)));
         if self.st.cfg.alerts.agents != Agents::Off && agent_app {
             return;
         }

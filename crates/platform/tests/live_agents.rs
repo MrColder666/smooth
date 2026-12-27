@@ -1,4 +1,4 @@
-//! Reads the real files of this PC to check the three agent sources can be parsed.
+//! Reads the real files of this PC to check the agent sources can be parsed.
 //! Not a unit test of the format: it exists to see live data while developing.
 #[test]
 fn live_readers() {
@@ -27,7 +27,33 @@ fn live_readers() {
             }
         }
     }
+    let wb = smooth_platform::agents::workbuddy_agents();
+    println!("WorkBuddy: {} agents", wb.len());
+    for a in wb.iter().take(12) {
+        println!(
+            "  {:?} {} | {} | {} | run={} | turn {}/{} step {}/{} pending {} | {} asks | link {:?}",
+            a.phase,
+            a.source.app(),
+            a.title,
+            a.project,
+            a.run,
+            a.progress.turn,
+            a.progress.turns,
+            a.progress.step,
+            a.progress.steps,
+            a.progress.pending,
+            a.asks.len(),
+            smooth_platform::agents::open_link(&a.id)
+        );
+        for ask in &a.asks {
+            println!("    ask {} ({} questions)", ask.call, ask.questions.len());
+            for q in &ask.questions {
+                println!("      q {} answerable={} options={}: {}", q.id, q.answerable, q.options.len(), q.text.chars().take(90).collect::<String>());
+            }
+        }
+    }
     println!("stamp: {:?}", smooth_platform::agents::all_stamp());
     println!("open dsh: {:?}", smooth_platform::agents::open_link("dsh:test"));
     println!("open minimax: {:?}", smooth_platform::agents::open_link("minimax:test"));
+    println!("open workbuddy: {:?}", smooth_platform::agents::open_link("workbuddy:test"));
 }
